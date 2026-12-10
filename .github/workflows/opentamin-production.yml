@@ -42,6 +42,18 @@ jobs:
         with:
           node-version: 22
       - run: node --test deploy/*.test.mjs && node --check deploy/checkout-source.mjs
+      - name: Complete read-only release capability and scope admission before private build
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OPS_NOTIFY_TO: ${{ secrets.OPS_NOTIFY_TO }}
+          KISH_ACCESS_PASSWORD: ${{ secrets.KISH_ACCESS_PASSWORD }}
+          KISH_SESSION_SECRET: ${{ secrets.KISH_SESSION_SECRET }}
+          KISH_VIDEO_PASSWORD: ${{ secrets.KISH_VIDEO_PASSWORD }}
+          REQUEST_OPERATION: ${{ inputs.operation }}
+          REQUEST_REASON: ${{ inputs.reason }}
+        run: node deploy/live-preflight.mjs --production
       - id: source
         name: GitHub API verified merged PR and private main checkout
         env:

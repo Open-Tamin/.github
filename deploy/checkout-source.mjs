@@ -6,14 +6,25 @@ import { fileURLToPath } from "node:url";
 const config=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
 const HEX=/^[a-f0-9]{40}$/;
 const deny=msg=>{throw Error("T=0 DENIED: "+msg);};
-export async function reviewedSource(token,{fetcher=fetch,expectedSha,expectedPr}={}){
+function sourceClient(token,fetcher){
  if(typeof token!=="string"||!token.trim())deny("existing protected GH_PAT unavailable");
  const root="https://api.github.com/repos/"+config.source;
- async function get(path){
-  const response=await fetcher(root+path,{method:"GET",redirect:"error",headers:{authorization:"Bearer "+token,accept:"application/vnd.github+json","x-github-api-version":"2022-11-28"},signal:AbortSignal.timeout(15000)});
+ return async(path,accept="application/vnd.github+json")=>{
+  const response=await fetcher(root+path,{method:"GET",redirect:"error",headers:{authorization:"Bearer "+token,accept,"x-github-api-version":"2022-11-28"},signal:AbortSignal.timeout(15000)});
   if(!response.ok)deny("GitHub source admission HTTP "+response.status);
-  return response.json();
- }
+  return response;
+ };
+}
+export async function readReviewedRelease(token,sha,{fetcher=fetch}={}){
+ if(!HEX.test(sha||""))deny("invalid immutable release SHA");
+ const response=await sourceClient(token,fetcher)("/contents/release.json?ref="+sha,"application/vnd.github.raw+json");
+ const text=await response.text();
+ if(text.length>65536)deny("release contract exceeds bound");
+ return JSON.parse(text);
+}
+export async function reviewedSource(token,{fetcher=fetch,expectedSha,expectedPr}={}){
+ const client=sourceClient(token,fetcher);
+ const get=async path=>(await client(path)).json();
  const ref=await get("/git/ref/heads/"+config.branch);
  const sha=ref?.object?.sha;
  if(ref?.ref!=="refs/heads/"+config.branch||ref?.object?.type!=="commit"||!HEX.test(sha||""))deny("invalid private main ref");
