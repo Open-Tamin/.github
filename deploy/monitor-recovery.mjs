@@ -29,6 +29,7 @@ export function sourceContract(root){
   const name=wrangler.match(/^name\s*=\s*"([^"]+)"\s*$/m)?.[1];
   const db=wrangler.match(/^MONITOR_DB_ID\s*=\s*"([^"]+)"\s*$/m)?.[1];
   const watched=(wrangler.match(/^MONITOR_WATCHED_DB_IDS\s*=\s*"([^"]+)"\s*$/m)?.[1]||"").split(",").map(s=>s.trim()).filter(Boolean);
+  const cron=wrangler.match(/^crons\s*=\s*\["([^"]+)"\]\s*$/m)?.[1];
   const declared=(wrangler.match(/^MONITOR_ROUTES\s*=\s*"([^"]+)"\s*$/m)?.[1]||"").split(",").map(s=>s.trim()).filter(Boolean);
   if(release.project!==CONFIG.project||release.deployer?.repository!==CONFIG.owner||
      release.deployer?.environment!==CONFIG.environment||
@@ -38,11 +39,11 @@ export function sourceContract(root){
      resilience.project!==CONFIG.project||name!==M.worker||
      mon?.kind!=="worker"||mon.worker?.wrangler!==M.wrangler||
      mon.database_binding!=="MONITOR_DB"||mon.dead_man?.provider!=="github-actions"||
-     !uniq(channels)||!eq(sorted(channels),sorted(Object.keys(M.channels)))||
+     !cron||!uniq(channels)||!eq(sorted(channels),sorted(Object.keys(M.channels)))||
      !eq(sorted(channels),sorted(declared))||
      !/^[a-f0-9-]{36}$/.test(db||"")||watched.length===0||watched.includes(db))
      deny("source monitor/authority contract is not the reviewed scope");
-  return {worker:name,db,watched,channels:sorted(channels),state:release.state,
+  return {worker:name,db,watched,cron,channels:sorted(channels),state:release.state,
     origin:"https://"+name+"."+release.workers_dev+".workers.dev",
     contractDigest:digest({release,resilience,wrangler})};
 }
@@ -57,7 +58,7 @@ export function admission({source,sourceSha,inventory,env,reason}){
   if(inventory?.zoneOwned!==true||inventory?.dbOwned!==true||inventory?.worker!==M.worker||
      !sha(inventory?.commit)||!inventory?.rollbackVersion||
      inventory?.currentBuild!==inventory?.commit||inventory?.scheduleOK!==true||
-     inventory?.bindingsOK!==true||inventory?.origin!==source?.origin||
+     inventory?.bindingsOK!==true||inventory?.ownerEnvironmentOK!==true||inventory?.origin!==source?.origin||
      !Array.isArray(inventory?.secrets)||!uniq(inventory.secrets))
      problems.push("live ownership/build/rollback/binding inventory incomplete");
   const missing=required().filter(n=>!inventory?.secrets?.includes(n));
@@ -88,13 +89,26 @@ async function getJSON(fetcher,url,init={}){
   if(!r.ok)deny("monitor HTTP "+r.status);
   try{return await r.json()}catch{deny("monitor response not JSON")}
 }
+async function environmentPolicy(env,fetcher){
+  if(!env.GH_TOKEN)deny("protected environment policy credential missing");
+  const base="https://api.github.com/repos/"+CONFIG.owner+"/environments/"+encodeURIComponent(CONFIG.environment);
+  const get=async url=>{
+    let r;try{r=await fetcher(url,{method:"GET",redirect:"error",headers:{authorization:"Bearer "+env.GH_TOKEN,accept:"application/vnd.github+json"},signal:AbortSignal.timeout(12000)})}catch{deny("environment policy unavailable")}
+    if(!r.ok)deny("environment policy HTTP "+r.status);
+    try{return await r.json()}catch{deny("environment policy not JSON")}
+  };
+  const [policy,branches]=await Promise.all([get(base),get(base+"/deployment-branch-policies")]);
+  return policy?.deployment_branch_policy?.custom_branch_policies===true&&
+    branches?.total_count===1&&branches.branch_policies?.length===1&&
+    branches.branch_policies[0]?.name==="main"&&(branches.branch_policies[0]?.type??"branch")==="branch";
+}
 export async function inspect(source,env,fetcher=fetch){
   const cf=client(env,fetcher),base=cf.base;
-  const [zones,db,settings,deployments,schedules,secrets,build,status]=await Promise.all([
+  const [zones,db,settings,deployments,schedules,secrets,build,status,ownerEnvironmentOK]=await Promise.all([
     cf.get("/zones?name="+new URL(CONFIG.origin).hostname+"&account.id="+cf.account),
     cf.get("/accounts/"+cf.account+"/d1/database/"+source.db),
     cf.get(base+"/settings"),cf.get(base+"/deployments"),cf.get(base+"/schedules"),cf.get(base+"/secrets"),
-    getJSON(fetcher,source.origin+"/api/build"),getJSON(fetcher,source.origin+"/status")
+    getJSON(fetcher,source.origin+"/api/build"),getJSON(fetcher,source.origin+"/status"),environmentPolicy(env,fetcher)
   ]);
   const bindings=settings?.bindings||[],by=n=>bindings.find(b=>b.name===n);
   const deployed=deployments?.deployments?.[0];
@@ -109,8 +123,8 @@ export async function inspect(source,env,fetcher=fetch){
     by("RUNNER")?.type==="durable_object_namespace"&&by("BROWSER")?.type==="browser";
   return {worker:M.worker,zoneOwned,dbOwned:db?.uuid===source.db&&db?.name===M.database,
     origin:source.origin,commit:by("BUILD_COMMIT")?.text??null,currentBuild:build?.commit??null,
-    rollbackVersion,deploymentId:deployed?.id??null,bindingsOK,
-    scheduleOK:Array.isArray(schedules?.schedules)&&schedules.schedules.length>0,
+    rollbackVersion,deploymentId:deployed?.id??null,bindingsOK,ownerEnvironmentOK,
+    scheduleOK:Array.isArray(schedules?.schedules)&&schedules.schedules.length===1&&schedules.schedules[0].cron===source.cron,
     secrets:Array.isArray(secrets)?secrets.map(s=>s.name).sort():null,
     status:{state:status?.status??null,last:status?.last?.started_at??null}};
 }
@@ -151,7 +165,7 @@ export async function recover({source,sourceSha,env,receipt,fetcher=fetch,record
   const installed=await inspect(source,env,fetcher);
   if(installed.commit!==current.commit||installed.currentBuild!==current.commit||
      !installed.bindingsOK||!installed.zoneOwned||!installed.dbOwned||
-     !installed.scheduleOK||!installed.rollbackVersion||
+     !installed.scheduleOK||!installed.ownerEnvironmentOK||!installed.rollbackVersion||
      required().some(n=>!installed.secrets?.includes(n)))
     deny("post-binding integrity not proven");
   proof.currentVersion=installed.rollbackVersion;proof.phase="drill-intent";record(proof);

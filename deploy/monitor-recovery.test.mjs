@@ -4,14 +4,15 @@ import {admission,recover,plan} from "./monitor-recovery.mjs";
 import {CONFIG} from "./opentamin.mjs";
 const M=CONFIG.monitor,commit="b".repeat(40),sourceSha="a".repeat(40),account="c".repeat(32);
 const names=[M.manualCredential,...Object.values(M.channels).flat()];
-const source={worker:M.worker,db:"12345678-1234-1234-1234-123456789012",watched:["other-db"],channels:["bale","telegram"],origin:"https://opentamin-monitor.tcommerce.workers.dev",contractDigest:"digest",state:"bootstrap"};
-const env=()=>({GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main",GITHUB_RUN_ID:"123",RECOVERY_OPERATION:"recover-monitor",RECOVERY_REASON:"recover actual missing bindings",CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:"test-only-token",...Object.fromEntries(names.map(n=>[n,n.endsWith("_CHAT_ID")?"123456":n==="MONITOR_TOKEN"?"x".repeat(40):"test-only-provider-token"]))});
-function fixture({initial=[],failDrill=false,wrongAccount=false}={}){
+const source={worker:M.worker,db:"12345678-1234-1234-1234-123456789012",watched:["other-db"],cron:"17 2 * * *",channels:["bale","telegram"],origin:"https://opentamin-monitor.tcommerce.workers.dev",contractDigest:"digest",state:"bootstrap"};
+const env=()=>({GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main",GITHUB_RUN_ID:"123",RECOVERY_OPERATION:"recover-monitor",RECOVERY_REASON:"recover actual missing bindings",CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:"test-only-token",GH_TOKEN:"test-only-gh-token",...Object.fromEntries(names.map(n=>[n,n.endsWith("_CHAT_ID")?"123456":n==="MONITOR_TOKEN"?"x".repeat(40):"test-only-provider-token"]))});
+function fixture({initial=[],failDrill=false,wrongAccount=false,unprotected=false,cron="17 2 * * *"}={}){
  const set=new Set(initial),writes=[],calls=[];let done=false,version="version-before";
  const fn=async(url,opts={})=>{
   const u=new URL(url),p=u.pathname,m=opts.method||"GET";calls.push([m,p]);
   let x;
-  if(u.hostname!=="api.cloudflare.com"){
+  if(u.hostname==="api.github.com"){x=p.endsWith("/deployment-branch-policies")?{total_count:1,branch_policies:[{name:unprotected?"*":"main",type:"branch"}]}:{deployment_branch_policy:{custom_branch_policies:!unprotected}};}
+  else if(u.hostname!=="api.cloudflare.com"){
    if(p==="/api/build")x={commit};
    else if(p==="/status")x={status:done&&!failDrill?"passing":"unknown",last:done?{started_at:"time",ok:!failDrill}:null};
    else if(p==="/run"&&m==="POST"){done=true;x={ok:!failDrill,started:"time",drill:{telegram:{ok:!failDrill},bale:{ok:!failDrill}}}}
@@ -22,7 +23,7 @@ function fixture({initial=[],failDrill=false,wrongAccount=false}={}){
    else if(p.endsWith("/database/"+source.db))r={uuid:source.db,name:M.database};
    else if(p.endsWith("/settings"))r={bindings:[{name:"MONITOR_DB",type:"d1",id:source.db},{name:"MONITOR_DB_ID",text:source.db},{name:"MONITOR_WATCHED_DB_IDS",text:"other-db"},{name:"MONITOR_ROUTES",text:"telegram,bale"},{name:"RUNNER",type:"durable_object_namespace"},{name:"BROWSER",type:"browser"},{name:"BUILD_COMMIT",text:commit}]};
    else if(p.endsWith("/deployments"))r={deployments:[{id:"deployment-"+version,versions:[{version_id:version,percentage:100}]}]};
-   else if(p.endsWith("/schedules"))r={schedules:[{cron:"17 2 * * *"}]};
+   else if(p.endsWith("/schedules"))r={schedules:[{cron}]};
    else if(p.endsWith("/secrets")&&m==="GET")r=[...set].map(name=>({name}));
    else if(p.endsWith("/secrets")&&m==="PUT"){const b=JSON.parse(opts.body);assert.ok(!set.has(b.name));set.add(b.name);writes.push(b.name);version="version-after";r={name:b.name}}
    else throw Error("unexpected Cloudflare route "+p);
@@ -62,4 +63,11 @@ test("normal release and feature refs cannot use the recovery operation",async()
  const f=fixture(),e=env();e.RECOVERY_OPERATION="release";await assert.rejects(()=>plan(args(f,e)),/authority/);
  e.RECOVERY_OPERATION="recover-monitor";e.GITHUB_REF="refs/heads/feature";await assert.rejects(()=>plan(args(f,e)),/authority/);
  assert.equal(f.writes.length,0);
+});
+
+test("unprotected production environment or changed schedule cannot write a secret",async()=>{
+ for(const f of [fixture({unprotected:true}),fixture({cron:"* * * * *"})]){
+  await assert.rejects(()=>plan(args(f)),/inventory incomplete/);
+  assert.equal(f.writes.length,0);
+ }
 });
