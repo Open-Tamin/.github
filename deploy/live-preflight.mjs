@@ -1,14 +1,13 @@
-// One read-only pre-build admission for the protected production and independent audit workflows.
-// Never persist credential values, private source, raw HTTP bodies or remote error text.
-import {mkdirSync,writeFileSync,readFileSync} from "node:fs";
+// Public owner repository: independent read-only estate audit, never source admission or deployment.
+// Source authority belongs to the installed App, not this repository's Actions token.
+// Diagnostics are deliberately separate from release permission.
+import {mkdirSync,writeFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
-import {inspectLive,admission,estateProblems,rollbackProblems,CONFIG} from "./opentamin.mjs";
-import {reviewedSource,readReviewedRelease} from "./checkout-source.mjs";
-import {resolveRequest} from "./release-request.mjs";
-const CORE=["GH_PAT","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"];
-const OBSERVED=[...CORE,"KISH_ACCESS_PASSWORD","KISH_SESSION_SECRET","KISH_VIDEO_PASSWORD"];
+import {inspectLive,estateProblems,rollbackProblems,CONFIG} from "./opentamin.mjs";
+const CORE=["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"];
+const OBSERVED=CONFIG.audit_secret_names;
 const HEX=/^[a-f0-9]{40}$/;
 const present=x=>typeof x==="string"&&x.trim().length>0;
 const probe=async(fn)=>{try{return {status:"read",value:await fn()};}catch{return {status:"unavailable"};}};
@@ -20,91 +19,70 @@ function liveSummary(live){
 export async function workerSecretNames(env,fetcher=fetch){
  const account=env.CLOUDFLARE_ACCOUNT_ID;
  if(!/^[a-fA-F0-9]{32}$/.test(account||"")||!present(env.CLOUDFLARE_API_TOKEN))throw Error("Cloudflare credential missing");
- const values=await Promise.all(CONFIG.workers.map(async worker=>{
-  const response=await fetcher("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/secrets",{method:"GET",redirect:"error",headers:{authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN,accept:"application/json"},signal:AbortSignal.timeout(12000)});
-  if(!response.ok)throw Error("Worker secret inventory unavailable");
-  const body=await response.json();
-  if(body?.success!==true||!Array.isArray(body.result))throw Error("Worker secret inventory rejected");
-  return [worker,new Set(body.result.filter(x=>typeof x.name==="string").map(x=>x.name))];
+ const results=await Promise.all(CONFIG.workers.map(async worker=>{
+  const observation=await probe(async()=>{
+   const response=await fetcher("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/secrets",{method:"GET",redirect:"error",headers:{authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN,accept:"application/json"},signal:AbortSignal.timeout(12000)});
+   if(!response.ok)throw Error("Worker secret inventory unavailable");
+   const body=await response.json();
+   if(body?.success!==true||!Array.isArray(body.result))throw Error("Worker secret inventory rejected");
+   return new Set(body.result.filter(x=>typeof x.name==="string").map(x=>x.name));
+  });
+  return [worker,observation];
  }));
- return Object.fromEntries(values);
+ return Object.fromEntries(results);
 }
-export function requiredSecretVerdict(source,env,bindings){
- if(!Array.isArray(source?.secrets))return {status:"unavailable",missing:[]};
- const rows=[];
- for(const spec of source.secrets){
-  const idx=CONFIG.wranglers.indexOf(spec?.wrangler);
-  if(idx<0||!OBSERVED.includes(spec?.name))return {status:"invalid-contract",missing:[]};
-  const worker=CONFIG.workers[idx];
-  const supplied=present(env[spec.name]);
-  const live=bindings?.[worker]?.has(spec.name)===true;
-  rows.push({name:spec.name,worker,supplied,live,available:supplied||live});
- }
- return {status:"read",rows,missing:rows.filter(x=>!x.available).map(x=>x.name)};
+export function observedSecrets(env,bindings){
+ const projection=CONFIG.runtime_secret_observation;
+ const rows=projection.bindings.map(({worker,name})=>{
+  const supplied=present(env[name]);
+  const observed=bindings?.[worker]?.status==="read";
+  const live=observed?bindings[worker].value.has(name):null;
+  // Required protected input must be supplied, even if a prior Worker binding exists.
+  // This observation is not proof of material equality or authority.
+  return {name,worker,supplied,live,liveInventory:observed?"read":"unavailable"};
+ });
+ return {sourceSha:projection.source_sha,authority:"historical-contract-projection",rows};
 }
-export async function inspectPrerequisites({env=process.env,requested,event="push",fetcher=fetch,now=()=>new Date().toISOString()}={}){
- const report={schema:"opentamin.live-admission.v2",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"pre-build-only",allowed:false,reasons:[],checks:{}};
+export async function inspectEstate({env=process.env,fetcher=fetch,now=()=>new Date().toISOString()}={}){
+ const report={schema:"opentamin.estate-audit.v3",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",estateOk:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"protected App/native release execution not verified"],reasons:[],checks:{}};
  if(env.GITHUB_REPOSITORY!==CONFIG.owner||env.GITHUB_REF!=="refs/heads/main"){
   report.reasons.push("owner main required");return report;
  }
  report.checks.capabilities=Object.fromEntries(OBSERVED.map(k=>[k,present(env[k])]));
  for(const k of CORE)if(!report.checks.capabilities[k])report.reasons.push("missing protected release capability "+k);
- const cf=CORE.slice(1,3).every(k=>report.checks.capabilities[k]);
+ const cf=CORE.slice(0,2).every(k=>report.checks.capabilities[k]);
  const skip={status:"not-authorised"};
- const [source,inventory,rollback,live,bindings]=await Promise.all([
-  report.checks.capabilities.GH_PAT?probe(async()=>{
-   const proof=await reviewedSource(env.GH_PAT,{fetcher});
-   return proof;
-  }):skip,
+ const [inventory,rollback,live,bindings]=await Promise.all([
   cf?probe(()=>inspectCloudflare(env,fetcher)):skip,
   cf?probe(()=>inspectRollback(env,fetcher)):skip,
   probe(()=>inspectLive(fetcher)),
   cf?probe(()=>workerSecretNames(env,fetcher)):skip
  ]);
- for(const [key,item] of Object.entries({source,inventory,rollback,live,bindings})){
+ for(const [key,item] of Object.entries({inventory,rollback,live,bindings})){
   report.checks[key]={status:item.status};
   if(item.status!=="read")report.reasons.push(key+" proof unavailable");
  }
- const [contract,intent]=source.status==="read"?await Promise.all([
-  probe(()=>readReviewedRelease(env.GH_PAT,source.value.sha,{fetcher})),
-  probe(()=>resolveRequest({event,sourceSha:source.value.sha,requested,operation:env.REQUEST_OPERATION,reason:env.REQUEST_REASON}))
- ]):[skip,skip];
- report.checks.contract={status:contract.status};
- report.checks.intent={status:intent.status};
- if(source.status==="read")report.checks.source={status:"read",sha:source.value.sha,pr:source.value.pr};
- if(contract.status!=="read")report.reasons.push("source release contract unavailable");
- if(intent.status!=="read")report.reasons.push("release intent unavailable or invalid");
- else report.checks.intent.operation=intent.value.operation;
- if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true};
+ if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true,missing:inventory.value.missing,routeMatched:inventory.value.routeMatched};
  if(rollback.status==="read")report.checks.rollback={status:"read",ok:rollback.value.ok===true};
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
- if(bindings.status==="read")report.checks.bindings={status:"read",observed:Object.fromEntries(CONFIG.workers.map(w=>[w,OBSERVED.filter(k=>bindings.value[w]?.has(k))]))};
+ if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:OBSERVED.filter(k=>bindings.value[w]?.value?.has(k))}]))};
  report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
- const secretVerdict=requiredSecretVerdict(contract.value,env,bindings.value);
- report.checks.requiredSecrets=secretVerdict;
- if(secretVerdict.status!=="read")report.reasons.push("required Worker secret contract not verified");
- for(const name of secretVerdict.missing)report.reasons.push("required Worker secret unavailable "+name);
- if(source.status==="read"&&contract.status==="read"&&intent.status==="read"){
-  const proof=source.value,release=contract.value,request=intent.value;
-  const decision=admission({sourceCommit:proof.sha,source:release,live:live.value,inventory:inventory.value,rollback:rollback.value,operation:request.operation,reason:request.reason,githubRepository:env.GITHUB_REPOSITORY,githubRef:env.GITHUB_REF,capabilities:{...env,SOURCE_PROVENANCE_SHA:proof.sha,SOURCE_REVIEWED_PR:proof.pr}});
-  report.reasons.push(...decision.reasons);
+ report.checks.runtimeSecrets=observedSecrets(env,bindings.value);
+ for(const row of report.checks.runtimeSecrets.rows){
+  if(!row.supplied)report.reasons.push("required protected input unavailable "+row.name);
+  if(row.liveInventory!=="read")report.reasons.push("Worker secret inventory unavailable "+row.worker);
  }
  report.reasons=[...new Set(report.reasons)];
- report.allowed=report.reasons.length===0;
+ report.estateOk=report.reasons.length===0;
  return report;
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  let report;
- try{
-  const production=process.argv[2]==="--production";
-  const event=production?process.env.GITHUB_EVENT_NAME:"push";
-  const requested=event==="push"?JSON.parse(readFileSync(new URL("./release-request.json",import.meta.url),"utf8")):null;
-  report=await inspectPrerequisites({requested,event});
- }catch{
-  report={schema:"opentamin.live-admission.v2",stage:"pre-build-only",allowed:false,reasons:["preflight configuration or execution failed"],checks:{}};
+ try{report=await inspectEstate();}catch{
+  report={schema:"opentamin.estate-audit.v3",stage:"read-only-audit",estateOk:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
  }
  mkdirSync("evidence",{recursive:true});
  writeFileSync("evidence/live-preflight.json",JSON.stringify(report,null,2)+"\n");
  console.log(JSON.stringify(report));
- if(!report.allowed)process.exitCode=1;
+ if(!report.estateOk)process.exitCode=1;
 }

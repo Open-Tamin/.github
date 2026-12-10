@@ -66,5 +66,39 @@
         }
       ]
     }
-  ]
+  ],
+  "release_execution": {
+    "state": "blocked",
+    "reason_code": "KIT_ADOPTION_REQUIRES_CENTRAL_OWNER",
+    "source_authority": "installed-github-app",
+    "source": "Open-Tamin/platform",
+    "previous_deployer": "Open-Tamin/.github",
+    "required_next": "reviewed-kit-native-adoption-or-authorised-app-execution",
+    "automatic_mutation": false
+  },
+  "audit_secret_names": [
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "OPS_NOTIFY_TO",
+    "KISH_ACCESS_PASSWORD",
+    "KISH_SESSION_SECRET",
+    "KISH_VIDEO_PASSWORD"
+  ],
+  "runtime_secret_observation": {
+    "source_sha": "16cafe792cb37879cac08b732b21eb832b2d5727",
+    "bindings": [
+      {
+        "worker": "opentamin-web",
+        "name": "KISH_ACCESS_PASSWORD"
+      },
+      {
+        "worker": "opentamin-web",
+        "name": "KISH_SESSION_SECRET"
+      },
+      {
+        "worker": "opentamin-web",
+        "name": "KISH_VIDEO_PASSWORD"
+      }
+    ]
+  }
 }
