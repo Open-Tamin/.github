@@ -7,7 +7,7 @@ const secret="fixture-private-value",env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_
 const release={project:CONFIG.project,state:"adopting",deployer:{repository:CONFIG.owner,environment:CONFIG.environment},workers:CONFIG.wranglers.map(wrangler=>({wrangler})),secrets:[{name:"KISH_ACCESS_PASSWORD",wrangler:"wrangler.toml"},{name:"KISH_SESSION_SECRET",wrangler:"wrangler.toml"},{name:"KISH_VIDEO_PASSWORD",wrangler:"wrangler.toml"}]};
 const requested={schema:"opentamin.release-request.v1",source_sha:sha,operation:"adopt-existing",reason:"Reviewed recovery of existing estate"};
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{"content-type":"application/json"}});
-function fixture({video=true,forbidden=false}={}){
+function fixture({video=true,forbidden=false,exposed=false,healthUnavailable=false,missingZone=false}={}){
  const calls=[];
  const fetcher=async(url,opts)=>{
   calls.push({url,method:opts.method});assert.equal(opts.method,"GET");
@@ -23,7 +23,7 @@ function fixture({video=true,forbidden=false}={}){
    if(p.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
    else if(p.endsWith("/d1/database"))result=[{name:"opentamin-web"},{name:"opentamin-monitor"}];
    else if(p.endsWith("/r2/buckets"))result={buckets:[{name:"opentamin-backups"},{name:"opentamin-kish-media"}]};
-   else if(p.endsWith("/zones"))result=[{id:"d".repeat(32),name:"opentamin.com",account:{id:account}}];
+   else if(p.endsWith("/zones"))result=missingZone?[]:[{id:"d".repeat(32),name:"opentamin.com",account:{id:account}}];
    else if(p.endsWith("/workers/routes"))result=CONFIG.protectedSurfaces.map(s=>({pattern:s.route,script:s.worker}));
    else if(p.endsWith("/settings"))result={bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]};
    else if(p.endsWith("/deployments"))result={deployments:[{versions:[{version_id:version,percentage:100}]}]};
@@ -32,9 +32,9 @@ function fixture({video=true,forbidden=false}={}){
    return json({success:true,result});
   }
   if(p==="/api/build")return json({commit:old,private_untrusted:secret});
-  if(p==="/api/health")return json({ok:false},503);
+  if(p==="/api/health"){if(healthUnavailable)throw Error("network unavailable");return json({ok:false},503);}
   if(p==="/kish/")return new Response('<input name="password">',{headers:{"content-type":"text/html"}});
-  if(p==="/kish/assets/client.js")return new Response("",{status:403});
+  if(p==="/kish/assets/client.js")return new Response("",{status:exposed?200:403});
   throw Error("unexpected route");
  };
  return {calls,fetcher};
@@ -60,7 +60,7 @@ test("adopting recovery admits only with matching source, scoped cloud, rollback
  assert.equal(JSON.stringify(report).includes(account),false);
 });
 test("missing Worker secret, mismatched reviewed SHA and denied source are independent blockers",async()=>{
- for(const [request,opts,reason] of [[requested,{video:false},"required Worker secret unavailable KISH_VIDEO_PASSWORD"],[{...requested,source_sha:old},{},"source proof unavailable"],[requested,{forbidden:true},"source proof unavailable"]]){
+ for(const [request,opts,reason] of [[requested,{video:false},"required Worker secret unavailable KISH_VIDEO_PASSWORD"],[{...requested,source_sha:old},{},"release intent unavailable or invalid"],[requested,{forbidden:true},"source proof unavailable"]]){
   const {fetcher}=fixture(opts);
   const report=await inspectPrerequisites({env,requested:request,fetcher});
   assert.equal(report.allowed,false);assert.ok(report.reasons.includes(reason),JSON.stringify(report.reasons));assert.equal(report.checks.inventory.ok,true);
@@ -71,4 +71,23 @@ test("unknown secret mapping and non-owner ref deny without leakage",async()=>{
  const {calls,fetcher}=fixture();
  const report=await inspectPrerequisites({env:{...env,GITHUB_REF:"refs/heads/feature"},requested,fetcher});
  assert.equal(report.allowed,false);assert.equal(calls.length,0);
+});
+
+test("stale intent preserves source and contract while missing Worker secret remains independently denied",async()=>{
+ const {fetcher}=fixture({video:false});
+ const report=await inspectPrerequisites({env,requested:{...requested,source_sha:old},fetcher});
+ assert.equal(report.allowed,false);
+ assert.equal(report.checks.source.sha,sha);
+ assert.equal(report.checks.contract.status,"read");
+ assert.ok(report.reasons.includes("release intent unavailable or invalid"));
+ assert.ok(report.reasons.includes("required Worker secret unavailable KISH_VIDEO_PASSWORD"));
+});
+test("missing GitHub authority cannot mask independently observed exposure, ownership or unavailable health",async()=>{
+ const {fetcher}=fixture({exposed:true,healthUnavailable:true,missingZone:true});
+ const report=await inspectPrerequisites({env:{...env,GH_PAT:""},requested,fetcher});
+ assert.equal(report.allowed,false);
+ assert.equal(report.checks.live.protected.kish.assets["kish-js-unauth"],200);
+ assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
+ assert.ok(report.reasons.includes("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned"));
+ assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
 });

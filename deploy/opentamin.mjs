@@ -19,13 +19,14 @@ async function readUrl(url,fetcher) {
 }
 export async function inspectLive(fetcher=fetch) {
   const origin=CONFIG.origin;
+  const observe=async path=>{try{return await readUrl(origin+path,fetcher);}catch{return {status:null,json:null,contentType:null,length:0,hasPasswordInput:false};}};
   const [build,health,entries]=await Promise.all([
-    readUrl(origin+"/api/build",fetcher),
-    readUrl(origin+"/api/health",fetcher),
+    observe("/api/build"),
+    observe("/api/health"),
     Promise.all((CONFIG.protectedSurfaces||[]).map(async s=>{
       const [entry,assets]=await Promise.all([
-        readUrl(origin+s.anonymous.path,fetcher),
-        Promise.all(s.protectedAssets.map(async a=>[a.id,await readUrl(origin+a.path,fetcher)]))
+        observe(s.anonymous.path),
+        Promise.all(s.protectedAssets.map(async a=>[a.id,await observe(a.path)]))
       ]);
       return [s.id,{entry,assets:Object.fromEntries(assets)}];
     }))
@@ -46,10 +47,24 @@ export function protectedProblems(live,inventory={}) {
       if(live?.protected?.[s.id]?.assets?.[a.id]?.status!==a.status)
         reasons.push("protected surface "+s.id+" asset "+a.id+" not denied as declared");
     }
-    if(inventory.routeMatched?.[s.id]!==true)
+    if(inventory?.routeMatched?.[s.id]!==true)
       reasons.push("protected surface "+s.id+" route/Worker ownership not verified");
   }
   return reasons;
+}
+// Estate predicates are independent of source identity and are shared by both admission stages.
+export function estateProblems({live,inventory}={}){
+  const reasons=[];
+  if(inventory?.ok!==true||inventory.accountVerified!==true)reasons.push("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned");
+  if(live?.build?.status!==200||!HEX40.test(live.build.json?.commit||""))reasons.push("current production commit cannot be read and reconciled");
+  if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
+  reasons.push(...protectedProblems(live,inventory));
+  return reasons;
+}
+export function rollbackProblems(live,rollback){
+  return !rollback?.ok||rollback?.workers?.[CONFIG.workers.at(-1)]?.commit!==live?.build?.json?.commit||
+       !CONFIG.workers.every(w=>HEX40.test(rollback?.workers?.[w]?.commit||"")&&/^[a-f0-9-]{36}$/.test(rollback?.workers?.[w]?.version||""))
+    ? ["existing production rollback inventory is not reconciled"] : [];
 }
 export function admission({sourceCommit,source,live,inventory,githubRepository,githubRef,capabilities,operation="release",reason="",rollback}) {
   const reasons=[];
@@ -58,7 +73,7 @@ export function admission({sourceCommit,source,live,inventory,githubRepository,g
   if(source?.project!==CONFIG.project)reasons.push("source release project identity mismatch");
   if(source?.deployer?.repository!==CONFIG.owner || source?.deployer?.environment!==CONFIG.environment)
     reasons.push("release authority still external or not registered in Open-Tamin");
-  const declaredWranglers=source?.workers?.map(w=>w.wrangler);
+  const declaredWranglers=Array.isArray(source?.workers)?source.workers.map(w=>w?.wrangler):null;
   if(!Array.isArray(declaredWranglers) || JSON.stringify(declaredWranglers)!==JSON.stringify(CONFIG.wranglers))
     reasons.push("Worker impact scope and release order differ from the owner contract");
   const adoption=operation==="adopt-existing" && source?.state==="adopting";
@@ -66,19 +81,11 @@ export function admission({sourceCommit,source,live,inventory,githubRepository,g
   if(!adoption&&source?.state!=="ready")reasons.push("legacy release state is not proven READY; do not bootstrap a live Worker");
   if(adoption){
     if(typeof reason!=="string"||reason.trim().length<8)reasons.push("explicit reviewed adoption reason required");
-    if(!rollback?.ok||rollback?.workers?.[CONFIG.workers.at(-1)]?.commit!==live?.build?.json?.commit||
-       !CONFIG.workers.every(w=>HEX40.test(rollback?.workers?.[w]?.commit||"")&&/^[a-f0-9-]{36}$/.test(rollback?.workers?.[w]?.version||"")))
-      reasons.push("existing production rollback inventory is not reconciled");
-    if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")
-      reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
+    reasons.push(...rollbackProblems(live,rollback));
   }
-  if(inventory?.ok!==true || inventory.accountVerified!==true)
-    reasons.push("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned");
+  reasons.push(...estateProblems({live,inventory}));
   if(!adoption && (live?.health?.status!==200 || live.health.json?.ok!==true))
     reasons.push("live independent monitor is not healthy; require verified recovery admission");
-  if(live?.build?.status!==200 || !HEX40.test(live.build.json?.commit||""))
-    reasons.push("current production commit cannot be read and reconciled");
-  reasons.push(...protectedProblems(live,inventory));
   for(const cap of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"]) {
     if(!capabilities?.[cap])reasons.push("missing protected release capability "+cap);
   }

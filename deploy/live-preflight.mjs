@@ -4,7 +4,7 @@ import {mkdirSync,writeFileSync,readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
-import {inspectLive,admission,CONFIG} from "./opentamin.mjs";
+import {inspectLive,admission,estateProblems,rollbackProblems,CONFIG} from "./opentamin.mjs";
 import {reviewedSource,readReviewedRelease} from "./checkout-source.mjs";
 import {resolveRequest} from "./release-request.mjs";
 const CORE=["GH_PAT","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"];
@@ -54,9 +54,7 @@ export async function inspectPrerequisites({env=process.env,requested,event="pus
  const [source,inventory,rollback,live,bindings]=await Promise.all([
   report.checks.capabilities.GH_PAT?probe(async()=>{
    const proof=await reviewedSource(env.GH_PAT,{fetcher});
-   const release=await readReviewedRelease(env.GH_PAT,proof.sha,{fetcher});
-   const request=resolveRequest({event,sourceSha:proof.sha,requested,operation:env.REQUEST_OPERATION,reason:env.REQUEST_REASON});
-   return {proof,release,request};
+   return proof;
   }):skip,
   cf?probe(()=>inspectCloudflare(env,fetcher)):skip,
   cf?probe(()=>inspectRollback(env,fetcher)):skip,
@@ -67,17 +65,27 @@ export async function inspectPrerequisites({env=process.env,requested,event="pus
   report.checks[key]={status:item.status};
   if(item.status!=="read")report.reasons.push(key+" proof unavailable");
  }
- if(source.status==="read")report.checks.source={status:"read",sha:source.value.proof.sha,pr:source.value.proof.pr,operation:source.value.request.operation};
+ const [contract,intent]=source.status==="read"?await Promise.all([
+  probe(()=>readReviewedRelease(env.GH_PAT,source.value.sha,{fetcher})),
+  probe(()=>resolveRequest({event,sourceSha:source.value.sha,requested,operation:env.REQUEST_OPERATION,reason:env.REQUEST_REASON}))
+ ]):[skip,skip];
+ report.checks.contract={status:contract.status};
+ report.checks.intent={status:intent.status};
+ if(source.status==="read")report.checks.source={status:"read",sha:source.value.sha,pr:source.value.pr};
+ if(contract.status!=="read")report.reasons.push("source release contract unavailable");
+ if(intent.status!=="read")report.reasons.push("release intent unavailable or invalid");
+ else report.checks.intent.operation=intent.value.operation;
  if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true};
  if(rollback.status==="read")report.checks.rollback={status:"read",ok:rollback.value.ok===true};
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
  if(bindings.status==="read")report.checks.bindings={status:"read",observed:Object.fromEntries(CONFIG.workers.map(w=>[w,OBSERVED.filter(k=>bindings.value[w]?.has(k))]))};
- const secretVerdict=requiredSecretVerdict(source.value?.release,env,bindings.value);
+ report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
+ const secretVerdict=requiredSecretVerdict(contract.value,env,bindings.value);
  report.checks.requiredSecrets=secretVerdict;
  if(secretVerdict.status!=="read")report.reasons.push("required Worker secret contract not verified");
  for(const name of secretVerdict.missing)report.reasons.push("required Worker secret unavailable "+name);
- if(source.status==="read"){
-  const {proof,release,request}=source.value;
+ if(source.status==="read"&&contract.status==="read"&&intent.status==="read"){
+  const proof=source.value,release=contract.value,request=intent.value;
   const decision=admission({sourceCommit:proof.sha,source:release,live:live.value,inventory:inventory.value,rollback:rollback.value,operation:request.operation,reason:request.reason,githubRepository:env.GITHUB_REPOSITORY,githubRef:env.GITHUB_REF,capabilities:{...env,SOURCE_PROVENANCE_SHA:proof.sha,SOURCE_REVIEWED_PR:proof.pr}});
   report.reasons.push(...decision.reasons);
  }
