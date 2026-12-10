@@ -105,11 +105,6 @@ jobs:
           KISH_ACCESS_PASSWORD: ${{ secrets.KISH_ACCESS_PASSWORD }}
           KISH_SESSION_SECRET: ${{ secrets.KISH_SESSION_SECRET }}
           KISH_ALLOWED_EMAILS: ${{ secrets.KISH_ALLOWED_EMAILS }}
-          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
-          MONITOR_TELEGRAM_CHAT_ID: ${{ secrets.MONITOR_TELEGRAM_CHAT_ID }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          MONITOR_BALE_CHAT_ID: ${{ secrets.MONITOR_BALE_CHAT_ID }}
-          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OPS_NOTIFY_TO: ${{ secrets.OPS_NOTIFY_TO }}
@@ -126,7 +121,6 @@ jobs:
           KIT_RELEASE_OPERATION: ${{ steps.request.outputs.operation }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
         run: node scripts/kit.mjs release drills --requested all
       - name: Smoke exact deployed SHA, website, protected Kish and both TTF files
         env:
