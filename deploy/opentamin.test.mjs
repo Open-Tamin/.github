@@ -96,3 +96,12 @@ test("adoption is only an explicit one-time operation with real rollback evidenc
  assert.equal(admission({...a,live:{...a.live,health:{status:500}}}).allowed,false);
  assert.equal(admission({...a,reason:""}).allowed,false);
 });
+
+import {resolveRequest} from "./release-request.mjs";
+test("durable request only admits matching immutable reviewed source",()=>{
+ const request={schema:"opentamin.release-request.v1",source_sha:sha,operation:"adopt-existing",reason:"Recover deployed estate"};
+ assert.deepEqual(resolveRequest({event:"push",sourceSha:sha,requested:request}),{operation:"adopt-existing",reason:request.reason});
+ assert.throws(()=>resolveRequest({event:"push",sourceSha:"b".repeat(40),requested:request}),/source SHA differs/);
+ assert.throws(()=>resolveRequest({event:"push",sourceSha:sha,requested:{...request,reason:"a valid reason\noperation=release"}}),/invalid reviewed release intent/);
+ assert.throws(()=>resolveRequest({event:"pull_request",sourceSha:sha,requested:request}),/unsupported/);
+});
