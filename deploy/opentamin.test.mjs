@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { admission,smoke,CONFIG,inspectLive } from "./opentamin.mjs";
 import { inspectCloudflare } from "./inventory.mjs";
 const sha="a".repeat(40);
-const caps=Object.fromEntries(["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO","SOURCE_DEPLOY_KEY"].map(k=>[k,"test-capability-not-a-credential"]));
+const caps=Object.fromEntries(["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"].map(k=>[k,"test-capability-not-a-credential"]));
 const source=()=>({
   project:"opentamin",state:"ready",
   deployer:{repository:"Open-Tamin/.github",environment:"production-opentamin"},

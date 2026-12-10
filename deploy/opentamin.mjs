@@ -79,7 +79,7 @@ export function admission({sourceCommit,source,live,inventory,githubRepository,g
   if(live?.build?.status!==200 || !HEX40.test(live.build.json?.commit||""))
     reasons.push("current production commit cannot be read and reconciled");
   reasons.push(...protectedProblems(live,inventory));
-  for(const cap of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO","SOURCE_DEPLOY_KEY"]) {
+  for(const cap of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"]) {
     if(!capabilities?.[cap])reasons.push("missing protected release capability "+cap);
   }
   return {allowed:reasons.length===0,reasons};
