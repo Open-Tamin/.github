@@ -1,5 +1,5 @@
 # The only production release control plane for OpenTamin.
-# Owner-reviewed source is checked out using a read-only key, unloaded before builds.
+# Owner-reviewed source uses the existing protected GitHub PAT only during source admission.
 # No private source or sealed site is uploaded from this public repository.
 name: OpenTamin owned production
 on:
@@ -41,12 +41,12 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-      - run: node --test deploy/*.test.mjs && bash -n deploy/checkout-source.sh
+      - run: node --test deploy/*.test.mjs && node --check deploy/checkout-source.mjs
       - id: source
-        name: Reviewed main SHA, read-only key unloaded before source runtime
+        name: GitHub API verified merged PR and private main checkout
         env:
-          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
-        run: bash deploy/checkout-source.sh
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: node deploy/checkout-source.mjs
       - id: request
         name: Validate reviewed release intent against exact source SHA
         env:
@@ -74,7 +74,8 @@ jobs:
         run: node scripts/kit.mjs release build
       - name: T=0 read-only admission and rollback inventory
         env:
-          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          SOURCE_PROVENANCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_REVIEWED_PR: ${{ steps.source.outputs.reviewed_pr }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OPS_NOTIFY_TO: ${{ secrets.OPS_NOTIFY_TO }}
@@ -90,9 +91,10 @@ jobs:
           retention-days: 90
       - name: Re-read reviewed source main immediately before shipping
         env:
-          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           TESTED_SHA: ${{ steps.source.outputs.sha }}
-        run: bash deploy/checkout-source.sh --verify-only
+          TESTED_PR: ${{ steps.source.outputs.reviewed_pr }}
+        run: node deploy/checkout-source.mjs --verify-only
       - name: Governed D1 backup, migration, deploy and SHA verification
         working-directory: source
         env:
@@ -104,6 +106,7 @@ jobs:
           SEAL_SHA256: ${{ steps.build.outputs.sha256 }}
           KISH_ACCESS_PASSWORD: ${{ secrets.KISH_ACCESS_PASSWORD }}
           KISH_SESSION_SECRET: ${{ secrets.KISH_SESSION_SECRET }}
+          KISH_VIDEO_PASSWORD: ${{ secrets.KISH_VIDEO_PASSWORD }}
           KISH_ALLOWED_EMAILS: ${{ secrets.KISH_ALLOWED_EMAILS }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

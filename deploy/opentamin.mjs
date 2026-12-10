@@ -79,9 +79,11 @@ export function admission({sourceCommit,source,live,inventory,githubRepository,g
   if(live?.build?.status!==200 || !HEX40.test(live.build.json?.commit||""))
     reasons.push("current production commit cannot be read and reconciled");
   reasons.push(...protectedProblems(live,inventory));
-  for(const cap of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO","SOURCE_DEPLOY_KEY"]) {
+  for(const cap of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"]) {
     if(!capabilities?.[cap])reasons.push("missing protected release capability "+cap);
   }
+  if(capabilities?.SOURCE_PROVENANCE_SHA!==sourceCommit||!/^\d+$/.test(capabilities?.SOURCE_REVIEWED_PR||"")||Number(capabilities.SOURCE_REVIEWED_PR)<1)
+    reasons.push("GitHub API reviewed source provenance missing or mismatched");
   return {allowed:reasons.length===0,reasons};
 }
 export async function plan(sourceRoot,sourceCommit,options={}) {
@@ -102,6 +104,7 @@ export async function plan(sourceRoot,sourceCommit,options={}) {
     owner:CONFIG.owner,
     source:CONFIG.source,
     sourceCommit,
+    sourceReview:{sha:(options.capabilities??process.env).SOURCE_PROVENANCE_SHA??null,pr:(options.capabilities??process.env).SOURCE_REVIEWED_PR??null},
     releaseSha256:sha256(readFileSync(join(resolve(sourceRoot),"release.json"))),
     live:{build:{status:live.build?.status,commit:live.build?.json?.commit??null},health:{status:live.health?.status,ok:live.health?.json?.ok??null},protected:Object.fromEntries(Object.entries(live.protected||{}).map(([id,x])=>[id,{entry:{status:x.entry?.status,contentType:x.entry?.contentType,hasPasswordInput:x.entry?.hasPasswordInput},assets:Object.fromEntries(Object.entries(x.assets||{}).map(([k,a])=>[k,{status:a.status,contentType:a.contentType}]))}]))},inventory,rollback,operation,
     allowed:result.allowed,
