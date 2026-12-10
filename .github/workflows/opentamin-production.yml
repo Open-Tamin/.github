@@ -4,6 +4,11 @@ name: OpenTamin owned production
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Owner-reviewed release or narrowly scoped monitor credential recovery
+        type: choice
+        options: [release, recover-monitor]
+        default: release
       reason:
         description: Reviewed production release / recovery decision
         required: true
@@ -15,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && github.repository == 'Open-Tamin/.github'
+    if: inputs.operation == 'release' && github.ref == 'refs/heads/main' && github.repository == 'Open-Tamin/.github'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: source-read
@@ -138,3 +143,61 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 90
+
+  recover-monitor:
+    if: inputs.operation == 'recover-monitor' && github.ref == 'refs/heads/main' && github.repository == 'Open-Tamin/.github'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production-opentamin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - run: node --test deploy/*.test.mjs && bash -n deploy/checkout-source.sh
+      - id: source
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+        run: bash deploy/checkout-source.sh
+      - name: Read-only owner/scope/credential and rollback-version admission
+        env:
+          RECOVERY_OPERATION: ${{ inputs.operation }}
+          RECOVERY_REASON: ${{ inputs.reason }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+          MONITOR_TELEGRAM_CHAT_ID: ${{ secrets.MONITOR_TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MONITOR_BALE_CHAT_ID: ${{ secrets.MONITOR_BALE_CHAT_ID }}
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+        run: node deploy/monitor-recovery.mjs plan source "$SOURCE_SHA"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: opentamin-monitor-pre-effect-${{ github.run_id }}
+          path: evidence/monitor-recovery-plan.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Restore missing monitor bindings only; prove real drill and run
+        env:
+          RECOVERY_OPERATION: ${{ inputs.operation }}
+          RECOVERY_REASON: ${{ inputs.reason }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+          MONITOR_TELEGRAM_CHAT_ID: ${{ secrets.MONITOR_TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MONITOR_BALE_CHAT_ID: ${{ secrets.MONITOR_BALE_CHAT_ID }}
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+        run: node deploy/monitor-recovery.mjs apply source "$SOURCE_SHA"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: opentamin-monitor-result-${{ github.run_id }}
+          path: evidence/monitor-recovery-result.json
+          if-no-files-found: warn
+          retention-days: 7

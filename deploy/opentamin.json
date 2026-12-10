@@ -66,5 +66,22 @@
         }
       ]
     }
-  ]
+  ],
+  "monitor": {
+    "id": "opentamin-journeys",
+    "worker": "opentamin-monitor",
+    "wrangler": "workers/monitor/wrangler.toml",
+    "database": "opentamin-monitor",
+    "channels": {
+      "telegram": [
+        "MONITOR_TELEGRAM_CHAT_ID",
+        "TELEGRAM_BOT_TOKEN"
+      ],
+      "bale": [
+        "MONITOR_BALE_CHAT_ID",
+        "BALE_BOT_TOKEN"
+      ]
+    },
+    "manualCredential": "MONITOR_TOKEN"
+  }
 }
