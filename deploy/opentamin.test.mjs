@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { admission,smoke,CONFIG,inspectLive } from "./opentamin.mjs";
 import { inspectCloudflare } from "./inventory.mjs";
 const sha="a".repeat(40);
-const caps=Object.fromEntries(["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO","SOURCE_DEPLOY_KEY"].map(k=>[k,"test-capability-not-a-credential"]));
+const caps={...Object.fromEntries(["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"].map(k=>[k,"test-capability-not-a-credential"])),SOURCE_PROVENANCE_SHA:sha,SOURCE_REVIEWED_PR:"34"};
 const source=()=>({
   project:"opentamin",state:"ready",
   deployer:{repository:"Open-Tamin/.github",environment:"production-opentamin"},
@@ -104,4 +104,10 @@ test("durable request only admits matching immutable reviewed source",()=>{
  assert.throws(()=>resolveRequest({event:"push",sourceSha:"b".repeat(40),requested:request}),/source SHA differs/);
  assert.throws(()=>resolveRequest({event:"push",sourceSha:sha,requested:{...request,reason:"a valid reason\noperation=release"}}),/invalid reviewed release intent/);
  assert.throws(()=>resolveRequest({event:"pull_request",sourceSha:sha,requested:request}),/unsupported/);
+});
+
+test("admission rejects missing or mismatched GitHub review proof",()=>{
+ for(const patch of [{SOURCE_PROVENANCE_SHA:"b".repeat(40)},{SOURCE_REVIEWED_PR:""},{SOURCE_REVIEWED_PR:"0"}]){
+  const x=args();x.capabilities={...caps,...patch};assert.equal(admission(x).allowed,false);
+ }
 });
