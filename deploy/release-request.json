@@ -1,0 +1,6 @@
+{
+  "schema": "opentamin.release-request.v1",
+  "source_sha": "ac85ae24b948022cb7578ef677a194488cff55f9",
+  "operation": "adopt-existing",
+  "reason": "Owner-authorised recovery of existing OpenTamin production: canonical monitoring, credentials, protected surfaces and immutable migrations; require admission and live drills."
+}
