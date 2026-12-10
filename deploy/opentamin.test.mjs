@@ -55,7 +55,7 @@ test("only read-only Cloudflare list operations can establish an owner resource 
   let result;
   if(path.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
   else if(path.endsWith("/d1/database"))result=[{name:"opentamin-web"},{name:"opentamin-monitor"}];
-  else if(path.endsWith("/r2/buckets"))result={buckets:[{name:"opentamin-backups"}]};
+  else if(path.endsWith("/r2/buckets"))result={buckets:[{name:"opentamin-backups"},{name:"opentamin-kish-media"}]};
   else if(path.endsWith("/zones"))result=[{id:"b".repeat(32),name:"opentamin.com",account:{id:account}}];
   else if(path.endsWith("/workers/routes"))result=CONFIG.protectedSurfaces.map(s=>({pattern:s.route,script:s.worker}));
   else throw Error("Unexpected inventory endpoint");
@@ -84,4 +84,15 @@ test("one protected-surface contract fails closed on public assets, missing form
  assert.equal(admission(leaked).allowed,false);
  const moved=args();moved.inventory.routeMatched.kish=false;
  assert.equal(admission(moved).allowed,false);
+});
+
+test("adoption is only an explicit one-time operation with real rollback evidence; regular release stays fail-closed",()=>{
+ const a=args();a.source.state="adopting";a.operation="adopt-existing";a.reason="Recover existing deployed production";a.live.health={status:503,json:{ok:false}};
+ a.rollback={ok:true,workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{commit:"b".repeat(40),version:"12345678-1234-1234-1234-123456789012"}]))};
+ assert.equal(admission(a).allowed,true);
+ assert.equal(admission({...a,operation:"release"}).allowed,false);
+ assert.equal(admission({...a,rollback:null}).allowed,false);
+ assert.equal(admission({...a,source:{...a.source,state:"ready"}}).allowed,false);
+ assert.equal(admission({...a,live:{...a.live,health:{status:500}}}).allowed,false);
+ assert.equal(admission({...a,reason:""}).allowed,false);
 });

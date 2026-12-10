@@ -12,6 +12,12 @@ export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$
 eval "$(ssh-agent -s)" >/dev/null
 trap 'ssh-add -D >/dev/null 2>&1 || :; ssh-agent -k >/dev/null 2>&1 || :' EXIT
 printf '%s\n' "$SOURCE_DEPLOY_KEY" | ssh-add -q -
+if [ "${1:-}" = "--verify-only" ]; then
+  [ -n "${TESTED_SHA:-}" ] || { echo "::error::Missing tested source SHA"; exit 1; }
+  remote="$(git ls-remote --exit-code git@github.com:Open-Tamin/platform.git refs/heads/main | cut -f1)"
+  [ "$remote" = "$TESTED_SHA" ] && [ "$(git -C source rev-parse HEAD)" = "$TESTED_SHA" ] || { echo "::error::Reviewed source HEAD changed"; exit 1; }
+  exit 0
+fi
 git clone --depth 4 --branch main git@github.com:Open-Tamin/platform.git source
 sha="$(git -C source rev-parse HEAD)"
 [ "$(git -C source remote get-url origin)" = "git@github.com:Open-Tamin/platform.git" ] || { echo "::error::Source ownership changed"; exit 1; }

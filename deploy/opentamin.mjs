@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { inspectCloudflare } from "./inventory.mjs";
+import { inspectCloudflare, inspectRollback } from "./inventory.mjs";
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 export const CONFIG = JSON.parse(readFileSync(join(HERE,"opentamin.json"),"utf8"));
 const HEX40=/^[a-f0-9]{40}$/;
@@ -51,7 +51,7 @@ export function protectedProblems(live,inventory={}) {
   }
   return reasons;
 }
-export function admission({sourceCommit,source,live,inventory,githubRepository,githubRef,capabilities}) {
+export function admission({sourceCommit,source,live,inventory,githubRepository,githubRef,capabilities,operation="release",reason="",rollback}) {
   const reasons=[];
   if(githubRepository!==CONFIG.owner || githubRef!=="refs/heads/main")reasons.push("release authority must be owner main only");
   if(!HEX40.test(sourceCommit||""))reasons.push("source commit is not a full immutable SHA");
@@ -61,10 +61,20 @@ export function admission({sourceCommit,source,live,inventory,githubRepository,g
   const declaredWranglers=source?.workers?.map(w=>w.wrangler);
   if(!Array.isArray(declaredWranglers) || JSON.stringify(declaredWranglers)!==JSON.stringify(CONFIG.wranglers))
     reasons.push("Worker impact scope and release order differ from the owner contract");
-  if(source?.state!=="ready")reasons.push("legacy release state is not proven READY; do not bootstrap a live Worker");
+  const adoption=operation==="adopt-existing" && source?.state==="adopting";
+  if(operation!=="release"&&!adoption)reasons.push("operation and reviewed source lifecycle do not match");
+  if(!adoption&&source?.state!=="ready")reasons.push("legacy release state is not proven READY; do not bootstrap a live Worker");
+  if(adoption){
+    if(typeof reason!=="string"||reason.trim().length<8)reasons.push("explicit reviewed adoption reason required");
+    if(!rollback?.ok||rollback?.workers?.[CONFIG.workers.at(-1)]?.commit!==live?.build?.json?.commit||
+       !CONFIG.workers.every(w=>HEX40.test(rollback?.workers?.[w]?.commit||"")&&/^[a-f0-9-]{36}$/.test(rollback?.workers?.[w]?.version||"")))
+      reasons.push("existing production rollback inventory is not reconciled");
+    if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")
+      reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
+  }
   if(inventory?.ok!==true || inventory.accountVerified!==true)
     reasons.push("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned");
-  if(live?.health?.status!==200 || live.health.json?.ok!==true)
+  if(!adoption && (live?.health?.status!==200 || live.health.json?.ok!==true))
     reasons.push("live independent monitor is not healthy; require verified recovery admission");
   if(live?.build?.status!==200 || !HEX40.test(live.build.json?.commit||""))
     reasons.push("current production commit cannot be read and reconciled");
@@ -78,8 +88,10 @@ export async function plan(sourceRoot,sourceCommit,options={}) {
   const release=JSON.parse(readFileSync(join(resolve(sourceRoot),"release.json"),"utf8"));
   const live=await inspectLive(options.fetcher);
   const inventory=await inspectCloudflare(options.capabilities??process.env,options.inventoryFetcher??fetch);
+  const operation=options.operation??process.env.KIT_RELEASE_OPERATION??"release";
+  const rollback=operation==="adopt-existing"?await inspectRollback(options.capabilities??process.env,options.inventoryFetcher??fetch):null;
   const result=admission({
-    sourceCommit,source:release,live,inventory,
+    sourceCommit,source:release,live,inventory,rollback,operation,reason:options.reason??process.env.RELEASE_REASON,
     githubRepository:options.githubRepository??process.env.GITHUB_REPOSITORY,
     githubRef:options.githubRef??process.env.GITHUB_REF,
     capabilities:options.capabilities??process.env
@@ -91,7 +103,7 @@ export async function plan(sourceRoot,sourceCommit,options={}) {
     source:CONFIG.source,
     sourceCommit,
     releaseSha256:sha256(readFileSync(join(resolve(sourceRoot),"release.json"))),
-    live,inventory,
+    live,inventory,rollback,operation,
     allowed:result.allowed,
     reasons:result.reasons
   };

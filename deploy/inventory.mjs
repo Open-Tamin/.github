@@ -7,7 +7,7 @@ const PREFIX="https://api.cloudflare.com/client/v4";
 const expected={
   workers:[...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)],
   d1:["opentamin-web","opentamin-monitor"],
-  r2:["opentamin-backups"]
+  r2:["opentamin-backups","opentamin-kish-media"]
 };
 export function inventoryVerdict(actual) {
  const missing=Object.fromEntries(Object.entries(expected).map(([key,names])=>[
@@ -60,4 +60,23 @@ export async function inspectCloudflare({CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_A
     accountVerified:verdict.zoneMatched,
     requestMethods:["GET"]
  };
+}
+
+/** Exact rollback metadata, without retrieving any secret values. Only the declared Workers. */
+export async function inspectRollback({CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_ACCOUNT_ID:account}={},fetcher=fetch){
+ if(!ID.test(account||"")||!token)throw Error("T=0 DENIED: Cloudflare account boundary missing");
+ const get=async path=>{
+   const r=await fetcher(PREFIX+"/accounts/"+account+path,{method:"GET",redirect:"error",headers:{authorization:"Bearer "+token,accept:"application/json"},signal:AbortSignal.timeout(12000)});
+   if(!r.ok)throw Error("T=0 DENIED: rollback inventory HTTP "+r.status);
+   const j=await r.json();if(j?.success!==true)throw Error("T=0 DENIED: rollback inventory rejected");return j.result;
+ };
+ const workers=Object.fromEntries(await Promise.all(CONFIG.workers.map(async name=>{
+   const base="/workers/scripts/"+encodeURIComponent(name);
+   const [s,d]=await Promise.all([get(base+"/settings"),get(base+"/deployments")]);
+   const commit=s?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
+   const versions=d?.deployments?.[0]?.versions;
+   const version=versions?.length===1&&versions[0].percentage===100?versions[0].version_id:null;
+   return [name,{commit,version}];
+ })));
+ return {ok:Object.values(workers).every(w=>/^[a-f0-9]{40}$/.test(w.commit||"")&&/^[a-f0-9-]{36}$/.test(w.version||"")),workers};
 }
