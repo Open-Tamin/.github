@@ -103,7 +103,7 @@ export async function plan(sourceRoot,sourceCommit,options={}) {
     source:CONFIG.source,
     sourceCommit,
     releaseSha256:sha256(readFileSync(join(resolve(sourceRoot),"release.json"))),
-    live,inventory,rollback,operation,
+    live:{build:{status:live.build?.status,commit:live.build?.json?.commit??null},health:{status:live.health?.status,ok:live.health?.json?.ok??null},protected:Object.fromEntries(Object.entries(live.protected||{}).map(([id,x])=>[id,{entry:{status:x.entry?.status,contentType:x.entry?.contentType,hasPasswordInput:x.entry?.hasPasswordInput},assets:Object.fromEntries(Object.entries(x.assets||{}).map(([k,a])=>[k,{status:a.status,contentType:a.contentType}]))}]))},inventory,rollback,operation,
     allowed:result.allowed,
     reasons:result.reasons
   };

@@ -26,7 +26,7 @@ jobs:
   production:
     if: github.ref == 'refs/heads/main' && github.repository == 'Open-Tamin/.github'
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 150
     environment: production-opentamin
     permissions:
       contents: read
@@ -92,11 +92,20 @@ jobs:
           KIT_RELEASE_SOURCE_SHA: ${{ steps.source.outputs.sha }}
           KIT_RELEASE_OPERATION: ${{ inputs.operation }}
           SEAL_SHA256: ${{ steps.build.outputs.sha256 }}
-          KIT_RELEASE_SECRETS: ${{ toJSON(secrets) }}
+          KISH_ACCESS_PASSWORD: ${{ secrets.KISH_ACCESS_PASSWORD }}
+          KISH_SESSION_SECRET: ${{ secrets.KISH_SESSION_SECRET }}
+          KISH_ALLOWED_EMAILS: ${{ secrets.KISH_ALLOWED_EMAILS }}
+          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+          MONITOR_TELEGRAM_CHAT_ID: ${{ secrets.MONITOR_TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MONITOR_BALE_CHAT_ID: ${{ secrets.MONITOR_BALE_CHAT_ID }}
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OPS_NOTIFY_TO: ${{ secrets.OPS_NOTIFY_TO }}
         run: node scripts/kit.mjs release ship
+      - name: Bind drill evidence to verified deployment time
+        run: echo "MONITOR_PROOF_AFTER=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" >> "$GITHUB_ENV"
       - name: Actual monitor and backup restoration drills; complete adoption only on pass
         working-directory: source
         env:
@@ -105,7 +114,6 @@ jobs:
           KIT_RELEASE_SOURCE_REPOSITORY: Open-Tamin/platform
           KIT_RELEASE_SOURCE_SHA: ${{ steps.source.outputs.sha }}
           KIT_RELEASE_OPERATION: ${{ inputs.operation }}
-          KIT_RELEASE_SECRETS: ${{ toJSON(secrets) }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
