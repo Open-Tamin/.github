@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    name: OpenTamin owner-only admission and smoke contract
+    name: OpenTamin read-only estate and smoke contract
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
