@@ -39,6 +39,8 @@ test("audit never asserts release authority even with a complete estate; no cros
  const report=await inspectEstate({env,fetcher});
  assert.equal(report.estateOk,true,JSON.stringify(report.reasons));
  assert.equal(report.releaseAllowed,false);
+ assert.ok(report.releaseBlockers.includes("NATIVE_RELEASE_CUTOVER_UNVERIFIED"));
+ assert.equal(CONFIG.release_execution.automatic_mutation,false);
  assert.equal(report.checks.runtimeSecrets.authority,"historical-contract-projection");
  assert.ok(calls.every(c=>c.method==="GET"));
  for(const value of [secret,account,"UNRELATED_SECRET_NAME"])assert.equal(JSON.stringify(report).includes(value),false);
