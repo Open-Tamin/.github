@@ -39,14 +39,23 @@ export function mirrorDocument(doc) {
     }
   };
 }
-async function download(url,limit) {
-  const result=await fetch(url,{headers:{"accept":"application/octet-stream","cache-control":"no-cache"},signal:AbortSignal.timeout(180000)});
+// The public source is fixed and content-addressed. Refuse redirects and bound bytes as they arrive.
+export async function download(url,limit,fetcher=fetch) {
+  const result=await fetcher(url,{redirect:"error",headers:{"accept":"application/octet-stream","cache-control":"no-cache"},signal:AbortSignal.timeout(180000)});
   if(!result.ok)throw Error("Upstream source refused: "+result.status);
   const size=Number(result.headers.get("content-length")||0);
-  if(size>limit)throw Error("Download declared too large");
-  const bytes=Buffer.from(await result.arrayBuffer());
-  if(bytes.length>limit)throw Error("Download larger than bound");
-  return bytes;
+  if(!Number.isFinite(size)||size<0||size>limit)throw Error("Download declared too large");
+  if(!result.body)throw Error("Upstream response body unavailable");
+  const reader=result.body.getReader(),chunks=[];let total=0;
+  try {
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      total+=value.byteLength;
+      if(total>limit){await reader.cancel();throw Error("Download larger than bound");}
+      chunks.push(Buffer.from(value));
+    }
+  } finally {reader.releaseLock();}
+  return Buffer.concat(chunks,total);
 }
 export async function sync() {
   if(!process.env.GH_TOKEN)throw Error("GH_TOKEN is required only to publish the verified public release");
@@ -57,6 +66,10 @@ export async function sync() {
   const artifact=await download(canonical.archive.url,100000000);
   if(artifact.length!==canonical.archive.bytes || sha(artifact)!==canonical.archive.sha256)
     throw Error("Mirror rejected: archive bytes/hash do not match canonical Kit manifest");
+  // A newer upstream head may have been published while the archive was downloading.
+  const latest=validateSource(JSON.parse((await download(SOURCE,300000)).toString("utf8")));
+  if(latest.sha!==canonical.sha||latest.archive.sha256!==canonical.archive.sha256||latest.archive.bytes!==canonical.archive.bytes)
+    throw Error("Upstream head changed during mirror acquisition; retry from the new head");
   const mirrored=mirrorDocument(canonical);
   const tag="kit-"+canonical.sha;
   const dir=mkdtempSync(join(tmpdir(),"opentamin-kit-"));
