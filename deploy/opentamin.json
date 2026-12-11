@@ -69,12 +69,14 @@
   ],
   "release_execution": {
     "state": "blocked",
-    "reason_code": "KIT_ADOPTION_REQUIRES_CENTRAL_OWNER",
+    "reason_code": "NATIVE_RELEASE_CUTOVER_UNVERIFIED",
     "source_authority": "installed-github-app",
     "source": "Open-Tamin/platform",
     "previous_deployer": "Open-Tamin/.github",
-    "required_next": "reviewed-kit-native-adoption-or-authorised-app-execution",
-    "automatic_mutation": false
+    "required_next": "verified-own-org-kit-mirror-and-protected-native-environment",
+    "automatic_mutation": false,
+    "native_kit_commit": "2c32fa2f63f09aec6aca8a236e0cd51a31c6d7d8",
+    "migration_pr": 46
   },
   "audit_secret_names": [
     "CLOUDFLARE_API_TOKEN",
