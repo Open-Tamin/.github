@@ -18,7 +18,7 @@ function token(hash=digest,changes={}){
 }
 const options={clock:()=>now,fetcher:async()=>new Response(JSON.stringify({keys:[jwk]}))};
 function world(t){
- const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON;");raw.exec(readFileSync(new URL("./migrations/0001_handoff.sql",import.meta.url),"utf8"));
+ const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON;");raw.exec(readFileSync(new URL("./migrations/0001_handoff.sql",import.meta.url),"utf8"));raw.exec(readFileSync(new URL("./migrations/0002_handoff_worm.sql",import.meta.url),"utf8"));raw.exec("PRAGMA recursive_triggers=OFF;");
  raw.prepare("INSERT INTO handoff_approvals VALUES(?,?,?,?,?,?)").run(source,workflow,"123","1",now+600,"fixture-ci");
  t.after(()=>raw.close());
  let failCheckpoint=false,failPut=false,puts=0;
@@ -60,4 +60,32 @@ test("interrupted put or staged checkpoint recovers identically, changed artifac
 test("two concurrent submissions cannot create duplicate receipts or staged objects",async t=>{
  const w=world(t);const r=await Promise.all([stageHandoff(request(),w.env,options),stageHandoff(request(),w.env,options)]);
  assert.ok(r.every(x=>x.status===200));assert.equal(count(w,"handoff_receipts"),1);assert.equal(count(w,"handoff_staged"),1);assert.equal(w.objects.size,1);
+});
+
+test("WORM forbids replacement even without recursive triggers and preserves retry",async t=>{
+ const w=world(t);
+ assert.equal((await stageHandoff(request(),w.env,options)).status,200);
+ for(const table of ["handoff_approvals","handoff_receipts","handoff_staged"]){
+  assert.throws(()=>w.raw.exec("INSERT OR REPLACE INTO "+table+" SELECT * FROM "+table),/immutable/);
+  assert.equal(count(w,table),1);
+ }
+ assert.equal((await stageHandoff(request(),w.env,options)).status,200);
+});
+test("denial diagnostics distinguish missing admission, verified claim mismatch and storage failure without disclosure",async t=>{
+ const w=world(t),events=[],opt={...options,diagnostic:e=>events.push(e)};
+ for(const [req,phase,code] of [
+  [request({headers:{"x-run-attempt":"2"}}),"approval","approval_missing_or_expired"],
+  [request({jwt:token(digest,{sha:"d".repeat(40)})}),"verification","source_run"],
+  [request({headers:{"content-length":"1"}}),"body","body_overflow"],
+  [request({headers:{"authorization":"Bearer private-test-value"}}),"verification","jwt_format"]
+ ]){
+  const r=await stageHandoff(req,w.env,opt);
+  assert.equal(r.status,403);assert.deepEqual(await r.json(),{ok:false,error:"handoff_denied"});
+  assert.deepEqual(events.at(-1),{event:"opentamin.handoff.denied",phase,code});
+ }
+ w.failPut(true);
+ assert.equal((await stageHandoff(request(),w.env,opt)).status,403);
+ assert.deepEqual(events.at(-1),{event:"opentamin.handoff.denied",phase:"object",code:"dependency_or_internal_failure"});
+ assert.ok(!JSON.stringify(events).includes("private-test-value"));
+ assert.ok(!JSON.stringify(events).includes(source));
 });

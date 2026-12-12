@@ -42,7 +42,7 @@ jobs:
           path: ${{ runner.temp }}/handoff
       - name: Bind private bytes to short-lived GitHub identity
         run: |
-          set -eu
+          set -euo pipefail
           # Only the owner-owned HTTPS ingress is accepted. No credential-bearing redirect.
           HANDOFF_URL=https://release-ingress.opentamin.com/v1/handoff
           file="$RUNNER_TEMP/handoff/source.tar.gz"
@@ -50,7 +50,9 @@ jobs:
           test "$(wc -c < "$file")" -le 8388608
           digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
           audience="urn:opentamin:release-handoff:v1:sha256:$digest"
-          token="$(curl --fail --silent --show-error --max-time 20 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"
+          if ! token="$(curl --fail --silent --show-error --max-time 20 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"; then echo "::error::OIDC issuance failed"; exit 1; fi
           echo "::add-mask::$token"
           # Token is passed on stdin to curl config, not as an argument or log value.
-          printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --data-binary "@$file" "$HANDOFF_URL" | jq -e '.ok == true and .stage == "staged" and .deployment_allowed == false'
+          reply="$RUNNER_TEMP/handoff-receipt.json"
+          if ! printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --data-binary "@$file" --output "$reply" "$HANDOFF_URL"; then echo "::error::Ingress transport or admission failed (see owner-only boundary diagnostics)"; exit 1; fi
+          jq -e --arg sha "$GITHUB_SHA" --arg digest "$digest" --arg id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '.ok == true and .stage == "staged" and .deployment_allowed == false and .source_sha == $sha and .artifact_sha256 == $digest and .run_id == $id and .run_attempt == $attempt' "$reply" >/dev/null
