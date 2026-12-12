@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mirrorDocument, validateSource, OWNER_REPO, download } from "./sync-kit.mjs";
+import { mirrorDocument, validateSource, OWNER_REPO, download, requireSupplyFloor } from "./sync-kit.mjs";
 const H = "4d846e2cfc2f71ea8e2822b9933ee10c707b2008";
 const D = "7536ba1ea64a9be2a5f3ce21e829ffa346a5983d764241a770351ed76bd772fd";
 function source() {
@@ -37,4 +37,19 @@ test("public mirror source download is bounded and does not follow redirects",as
  await assert.rejects(download("https://example.invalid/head",3,async()=>new Response("abcd")),/larger than bound/);
  await assert.rejects(download("https://example.invalid/head",3,async()=>new Response("abc",{headers:{"content-length":"4"}})),/declared too large/);
  await assert.rejects(download("https://example.invalid/head",3,async()=>new Response(null,{status:302})),/source refused/);
+});
+
+
+test("required reviewed floor cannot be lost through stale or malformed head; descendants continue automatically",()=>{
+ const floor={"schema":"opentamin.kit-supply-floor.v1","minimum_sha":"a129f489aa0540f0a8e92665e7b959e9258db5f9","evidence":{"reviewed_sha":"82b3763ba787895c74919b852e4f2d6acb72d050","identical_tree_sha":"d10c23c7c37263e6ea9b582f582e6a1b8202d8c2","successful_pr_run_id":48978627199,"published_head_run_id":48981829025,"reason":"Canonical reusable workflow timeout ownership required by OpenTamin #53"}};
+ const current={...source(),sha:floor.minimum_sha,recent:[{sha:floor.minimum_sha}]};
+ current.archive.url="https://pub-0606a30e9cbf48169d4823ebeaec8395.r2.dev/kit-"+current.sha+".tar.gz";
+ assert.equal(requireSupplyFloor(current,floor),current);
+ const descendant={...source(),recent:[{sha:H},{sha:floor.minimum_sha}]};
+ assert.equal(requireSupplyFloor(descendant,floor),descendant);
+ assert.throws(()=>requireSupplyFloor({...descendant,recent:[{sha:H}]},floor),/required reviewed supply floor/);
+ assert.throws(()=>requireSupplyFloor({...descendant,recent:[{sha:floor.minimum_sha}]},floor),/head must match/);
+ assert.throws(()=>requireSupplyFloor({...descendant,recent:[{sha:H},{sha:H},{sha:floor.minimum_sha}]},floor),/duplicate/);
+ assert.throws(()=>requireSupplyFloor({...descendant,recent:undefined},floor),/bounded first-parent history/);
+ assert.throws(()=>requireSupplyFloor(descendant,{...floor,evidence:{}}));
 });
