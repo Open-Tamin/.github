@@ -6,7 +6,27 @@ const sha40=v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v);
 const sha64=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const decimal=v=>typeof v==="string"&&/^[1-9][0-9]{0,19}$/.test(v);
 const b64=v=>typeof v==="string"&&/^[A-Za-z0-9_-]+$/.test(v);
-const deny=reason=>{throw Error("HANDOFF_DENIED: "+reason);};
+class HandoffDenied extends Error {
+ constructor(reason){super("HANDOFF_DENIED: "+reason);this.name="HandoffDenied";this.reason=reason;}
+}
+const deny=reason=>{throw new HandoffDenied(reason);};
+// All reasons originate in this verifier's fixed strings; never return claims or raw exceptions.
+export function handoffDiagnostic(error){
+ if(!(error instanceof HandoffDenied))return "dependency_or_internal_failure";
+ const codes={
+  "invalid JWT encoding":"jwt_encoding","noncanonical JWT encoding":"jwt_encoding","invalid JWT object":"jwt_object",
+  "artifact digest":"digest_format","approved exact run and workflow required":"approval_policy",
+  "issuer or artifact audience mismatch":"issuer_or_audience","source identity or ref mismatch":"source_identity",
+  "unapproved source run":"source_run","unpinned reusable attestor":"attestor_pin",
+  "expired or invalid JWT time":"jwt_time","missing token identity":"token_identity",
+  "issuer keys unavailable":"issuer_keys_unavailable","issuer keys too large":"issuer_keys_size","invalid issuer keys":"issuer_keys_invalid",
+  "missing or oversized proof":"jwt_size","invalid JWT":"jwt_format","unsupported JWT header":"jwt_header",
+  "issuer key missing or ambiguous":"issuer_key_match","invalid issuer key":"issuer_key_invalid","weak issuer key":"issuer_key_weak",
+  "signature verification failed":"jwt_signature","proof expired during verification":"jwt_expiry",
+  "durable atomic receipt store required":"reservation_store","replay or durable reservation failed":"reservation_refused"
+ };
+ return codes[error.reason]??"verifier_refusal";
+}
 const decode=s=>{
  if(!b64(s))deny("invalid JWT encoding");
  const bytes=Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
