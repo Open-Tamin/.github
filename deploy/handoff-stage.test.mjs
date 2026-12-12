@@ -1,0 +1,63 @@
+import {test,before} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {generateKeyPairSync,sign,createHash} from "node:crypto";
+import {gzipSync} from "node:zlib";
+import {readFileSync} from "node:fs";
+import {stageHandoff} from "./handoff-stage.mjs";
+import {artifactAudience} from "./handoff.mjs";
+const now=1797000000,source="a".repeat(40),workflow="b".repeat(40),payload=gzipSync(Buffer.from("private fixture"));
+const sha=b=>createHash("sha256").update(b).digest("hex"),digest=sha(payload);
+let pair,jwk;
+before(()=>{pair=generateKeyPairSync("rsa",{modulusLength:2048});jwk={...pair.publicKey.export({format:"jwk"}),kid:"test",alg:"RS256",use:"sig"};});
+const enc=x=>Buffer.from(JSON.stringify(x)).toString("base64url");
+function token(hash=digest,changes={}){
+ const claims={iss:"https://token.actions.githubusercontent.com",aud:artifactAudience(hash),repository:"Open-Tamin/platform",repository_id:"1450720403",repository_owner_id:"350848052",repository_visibility:"private",ref:"refs/heads/main",ref_type:"branch",event_name:"push",sha:source,workflow_sha:source,job_workflow_sha:workflow,job_workflow_ref:"Open-Tamin/.github/.github/workflows/release-handoff.yml@"+workflow,run_id:"123",run_attempt:"1",iat:now-1,nbf:now-1,exp:now+300,jti:"fixture-token-123456",sub:"repo:Open-Tamin/platform:ref:refs/heads/main",...changes};
+ const text=enc({alg:"RS256",kid:"test"})+"."+enc(claims);
+ return text+"."+sign("RSA-SHA256",Buffer.from(text),pair.privateKey).toString("base64url");
+}
+const options={clock:()=>now,fetcher:async()=>new Response(JSON.stringify({keys:[jwk]}))};
+function world(t){
+ const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON;");raw.exec(readFileSync(new URL("./migrations/0001_handoff.sql",import.meta.url),"utf8"));
+ raw.prepare("INSERT INTO handoff_approvals VALUES(?,?,?,?,?,?)").run(source,workflow,"123","1",now+600,"fixture-ci");
+ t.after(()=>raw.close());
+ let failCheckpoint=false,failPut=false,puts=0;
+ const db={prepare(sql){return{bind(...args){return{async first(){return raw.prepare(sql).get(...args)??null;},async run(){if(failCheckpoint&&sql.startsWith("INSERT INTO handoff_staged"))throw Error("injected");raw.prepare(sql).run(...args);return {success:true};}}}}}};
+ const objects=new Map();
+ const bucket={async put(key,bytes,opts){puts++;if(failPut)throw Error("injected");assert.equal(opts.onlyIf.get("if-none-match"),"*");assert.equal(sha(bytes),opts.sha256);if(objects.has(key))return null;const data={size:bytes.byteLength,checksums:{sha256:Buffer.from(sha(bytes),"hex")}};objects.set(key,data);return data;},async head(key){return objects.get(key)??null;}};
+ return {raw,env:{DB:db,ARTIFACTS:bucket},objects,puts:()=>puts,failCheckpoint:v=>{failCheckpoint=v},failPut:v=>{failPut=v}};
+}
+function request({body=payload,hash=digest,jwt=token(hash),headers={},path="/v1/handoff",method="POST"}={}){
+ return new Request("https://release-ingress.opentamin.com"+path,{method,headers:{"content-type":"application/gzip","content-length":String(body.byteLength),"x-run-id":"123","x-run-attempt":"1","x-artifact-sha256":hash,authorization:"Bearer "+jwt,...headers},...(method==="POST"?{body}:{})});
+}
+const count=(w,table)=>w.raw.prepare("SELECT COUNT(*) AS n FROM "+table).get().n;
+test("signed exact archive is reserved before immutable private storage and returns only staged evidence",async t=>{
+ const w=world(t),r=await stageHandoff(request(),w.env,options);
+ assert.equal(r.status,200);const receipt=await r.json();assert.equal(receipt.deployment_allowed,false);assert.equal(receipt.artifact_sha256,digest);
+ assert.equal(count(w,"handoff_receipts"),1);assert.equal(count(w,"handoff_staged"),1);assert.equal(w.objects.size,1);
+ assert.throws(()=>w.raw.exec("DELETE FROM handoff_receipts"),/immutable/);
+ assert.throws(()=>w.raw.exec("UPDATE handoff_staged SET staged_at=0"),/immutable/);
+ const retry=await stageHandoff(request(),w.env,options);assert.equal(retry.status,200);assert.equal(w.objects.size,1);assert.equal(count(w,"handoff_staged"),1);
+});
+test("bad source, bytes, method, expiry, size, and unapproved attempts cannot write any artifact",async t=>{
+ const w=world(t);
+ for(const req of [request({jwt:token(digest,{sha:"d".repeat(40)})}),request({body:gzipSync("other")}),request({headers:{"x-run-attempt":"2"}}),request({headers:{"content-length":"8388609"}}),request({headers:{"content-length":"1"}}),request({jwt:token(digest,{exp:now})}),request({path:"/v1/handoff?x=1"}),request({method:"GET"})]){
+  const r=await stageHandoff(req,w.env,options);assert.ok(r.status>=400);
+ }
+ assert.equal(w.puts(),0);assert.equal(count(w,"handoff_receipts"),0);assert.equal(count(w,"handoff_staged"),0);
+});
+test("interrupted put or staged checkpoint recovers identically, changed artifact cannot overwrite",async t=>{
+ const w=world(t);w.failPut(true);
+ assert.equal((await stageHandoff(request(),w.env,options)).status,403);assert.equal(count(w,"handoff_receipts"),1);assert.equal(w.objects.size,0);
+ w.failPut(false);w.failCheckpoint(true);
+ assert.equal((await stageHandoff(request(),w.env,options)).status,403);assert.equal(w.objects.size,1);assert.equal(count(w,"handoff_staged"),0);
+ const other=gzipSync("different"),hash=sha(other);
+ assert.equal((await stageHandoff(request({body:other,hash,jwt:token(hash,{jti:"fixture-other-token"})}),w.env,options)).status,403);
+ w.failCheckpoint(false);
+ const res=await stageHandoff(request({jwt:token(digest,{jti:"fixture-retry-token"})}),w.env,options);
+ assert.equal(res.status,200);assert.equal(count(w,"handoff_receipts"),1);assert.equal(count(w,"handoff_staged"),1);assert.equal(w.objects.size,1);
+});
+test("two concurrent submissions cannot create duplicate receipts or staged objects",async t=>{
+ const w=world(t);const r=await Promise.all([stageHandoff(request(),w.env,options),stageHandoff(request(),w.env,options)]);
+ assert.ok(r.every(x=>x.status===200));assert.equal(count(w,"handoff_receipts"),1);assert.equal(count(w,"handoff_staged"),1);assert.equal(w.objects.size,1);
+});
