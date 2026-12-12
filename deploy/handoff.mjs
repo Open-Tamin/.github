@@ -35,23 +35,24 @@ const decode=s=>{
  return bytes;
 };
 const object=s=>{try{const v=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(decode(s)));if(!v||Array.isArray(v)||typeof v!=="object")deny("invalid JWT object");return v;}catch{deny("invalid JWT object");}};
-export const artifactAudience=digest=>{
- if(!sha64(digest))deny("artifact digest");
- return "urn:opentamin:release-handoff:v1:sha256:"+digest;
+export const artifactKind=v=>v==="source"||v==="release-build";
+export const artifactAudience=(digest,kind="source")=>{
+ if(!sha64(digest)||!artifactKind(kind))deny("artifact digest");
+ return "urn:opentamin:release-handoff:v1:"+(kind==="source"?"":kind+":")+"sha256:"+digest;
 };
 function trustedPolicy(policy){
- if(!policy||!sha40(policy.sourceSha)||!sha40(policy.workflowSha)||!decimal(policy.runId)||!decimal(policy.runAttempt))deny("approved exact run and workflow required");
+ if(!policy||!sha40(policy.sourceSha)||!sha40(policy.workflowSha)||!decimal(policy.runId)||!decimal(policy.runAttempt)||!artifactKind(policy.artifactKind??"source"))deny("approved exact run and workflow required");
  // Immutable GitHub identifiers, not names alone; source remains private.
- return Object.freeze({sourceSha:policy.sourceSha,workflowSha:policy.workflowSha,runId:policy.runId,runAttempt:policy.runAttempt});
+ return Object.freeze({sourceSha:policy.sourceSha,workflowSha:policy.workflowSha,runId:policy.runId,runAttempt:policy.runAttempt,artifactKind:policy.artifactKind??"source"});
 }
 function validateClaims(c,p,digest,now){
- if(c.iss!==ISSUER||c.aud!==artifactAudience(digest))deny("issuer or artifact audience mismatch");
+ if(c.iss!==ISSUER||c.aud!==artifactAudience(digest,p.artifactKind))deny("issuer or artifact audience mismatch");
  if(c.repository!=="Open-Tamin/platform"||c.repository_id!=="1450720403"||c.repository_owner_id!=="350848052"||c.ref!=="refs/heads/main"||c.ref_type!=="branch"||c.repository_visibility!=="private")deny("source identity or ref mismatch");
  if(!["push","workflow_dispatch"].includes(c.event_name)||c.sha!==p.sourceSha||c.workflow_sha!==p.sourceSha||c.run_id!==p.runId||c.run_attempt!==p.runAttempt)deny("unapproved source run");
  if(c.job_workflow_sha!==p.workflowSha||c.job_workflow_ref!=="Open-Tamin/.github/.github/workflows/release-handoff.yml@"+p.workflowSha)deny("unpinned reusable attestor");
  if(!Number.isSafeInteger(now)||![c.iat,c.nbf,c.exp].every(Number.isSafeInteger)||c.iat>now+30||c.nbf>now||c.exp<=now||c.exp<=c.iat||c.exp-c.iat>600||c.iat<now-600)deny("expired or invalid JWT time");
  if(typeof c.jti!=="string"||c.jti.length<16||c.jti.length>128||!c.sub||typeof c.sub!=="string")deny("missing token identity");
- return Object.freeze({schema:"opentamin.release-handoff-proof.v1",source_sha:p.sourceSha,workflow_sha:p.workflowSha,run_id:p.runId,run_attempt:p.runAttempt,artifact_sha256:digest,token_id:c.jti,expires_at:c.exp,stage:"verified-source-handoff",deployment_allowed:false});
+ return Object.freeze({schema:"opentamin.release-handoff-proof.v1",source_sha:p.sourceSha,workflow_sha:p.workflowSha,run_id:p.runId,run_attempt:p.runAttempt,artifact_sha256:digest,artifact_kind:p.artifactKind,token_id:c.jti,expires_at:c.exp,stage:p.artifactKind==="source"?"verified-source-handoff":"verified-build-handoff",deployment_allowed:false});
 }
 async function fetchKeys(fetcher){
  let response;
