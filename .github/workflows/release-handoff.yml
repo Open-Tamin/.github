@@ -1,13 +1,18 @@
 name: Pinned OpenTamin source handoff
 on:
   workflow_call:
+    inputs:
+      artifact_kind:
+        type: string
+        required: false
+        default: source
 permissions:
   contents: read
 jobs:
   archive:
     if: github.repository == 'Open-Tamin/platform' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -15,15 +20,127 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      - name: Validate exact artifact intent
+        env:
+          ARTIFACT_KIND: ${{ inputs.artifact_kind }}
+        run: |
+          set -eu
+          case "$ARTIFACT_KIND" in source|release-build) ;; *) exit 1 ;; esac
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Archive exact tracked source without executing it
+        if: inputs.artifact_kind == 'source'
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive --format=tar.gz --output="$RUNNER_TEMP/source.tar.gz" HEAD
           test "$(wc -c < "$RUNNER_TEMP/source.tar.gz")" -le 8388608
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: inputs.artifact_kind == 'release-build'
+        with:
+          node-version: 22.22.2
+          cache: npm
+      - name: Resolve dependencies and browser without production capabilities
+        if: inputs.artifact_kind == 'release-build'
+        run: |
+          set -euo pipefail
+          npm ci
+          node scripts/kit.mjs
+          npx --no-install playwright install chromium
+      - name: Seal the canonical site build before all tests
+        if: inputs.artifact_kind == 'release-build'
+        id: seal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import {readFileSync} from "node:fs";
+          import assert from "node:assert/strict";
+          const release=JSON.parse(readFileSync("release.json","utf8"));
+          assert.equal(release.project,"opentamin");
+          assert.equal(release.build.run,"npm run build");
+          assert.deepEqual(release.build.artifact,["site"]);
+          NODE
+          npm run build
+          node --input-type=module <<'NODE'
+          import {writeSeal} from "./.kit/packages/cli/src/release/seal.js";
+          import {appendFileSync} from "node:fs";
+          const seal=writeSeal(process.cwd(),["site"],{commit:process.env.GITHUB_SHA,build:"npm run build"});
+          appendFileSync(process.env.GITHUB_OUTPUT,"sha256="+seal.sha256+"\n");
+          NODE
+      - name: Full tests and visual QA against exact candidate
+        if: inputs.artifact_kind == 'release-build'
+        run: |
+          set -euo pipefail
+          npm test
+          npm run qa:visual
+      - name: Compile all four Workers offline from the tested tree
+        if: inputs.artifact_kind == 'release-build'
+        env:
+          SEAL_SHA256: ${{ steps.seal.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD -- .
+          node scripts/kit.mjs --verify-only
+          node --input-type=module <<'NODE'
+          import {sealProblems} from "./.kit/packages/cli/src/release/seal.js";
+          const problems=sealProblems(process.cwd(),["site"],{commit:process.env.GITHUB_SHA,sha256:process.env.SEAL_SHA256});
+          if(problems.length)throw Error(problems.join("; "));
+          NODE
+          mkdir -p "$RUNNER_TEMP/candidate/bundles"
+          for spec in 'opentamin-mail-sender:workers/mail-sender/wrangler.toml' 'opentamin-comms-engine:workers/comms-engine/wrangler.toml' 'opentamin-monitor:workers/monitor/wrangler.toml' 'opentamin-web:wrangler.toml'; do
+            name="${spec%%:*}"
+            config="${spec#*:}"
+            npx --no-install wrangler deploy --dry-run --outdir "$RUNNER_TEMP/candidate/bundles/$name" -c "$config" --var "BUILD_COMMIT:$GITHUB_SHA"
+          done
+      - name: Package sealed assets, compiled modules, declared configuration and migrations
+        if: inputs.artifact_kind == 'release-build'
+        env:
+          SEAL_SHA256: ${{ steps.seal.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import {sealProblems} from "./.kit/packages/cli/src/release/seal.js";
+          const p=sealProblems(process.cwd(),["site"],{commit:process.env.GITHUB_SHA,sha256:process.env.SEAL_SHA256});
+          if(p.length)throw Error(p.join("; "));
+          NODE
+          python3 - <<'PY'
+          import os, pathlib, shutil, json, hashlib, subprocess, tarfile
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"candidate"
+          paths=["site",".release/seal.json","release.json","wrangler.toml","package-lock.json","workers/mail-sender/wrangler.toml","workers/comms-engine/wrangler.toml","workers/monitor/wrangler.toml","migrations","workers/monitor/migrations"]
+          def safe_tree(p):
+              if p.is_symlink(): raise ValueError("symlink forbidden")
+              if p.is_dir():
+                  for x in p.rglob("*"):
+                      if x.is_symlink() or not (x.is_dir() or x.is_file()): raise ValueError("nonregular entry")
+              elif not p.is_file(): raise ValueError("missing file")
+          for item in paths:
+              p=pathlib.Path(item)
+              safe_tree(p)
+              dest=root/item
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              if p.is_dir(): shutil.copytree(p,dest)
+              else: shutil.copyfile(p,dest)
+          files={}
+          total=0
+          for p in sorted(root.rglob("*")):
+              if p.is_symlink() or not (p.is_dir() or p.is_file()): raise ValueError("nonregular capsule entry")
+              if p.is_file():
+                  b=p.read_bytes(); total+=len(b)
+                  files[p.relative_to(root).as_posix()]={"bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()}
+          if total>100*1024*1024 or len(files)>20000: raise ValueError("capsule bounds")
+          for name in ("opentamin-mail-sender","opentamin-comms-engine","opentamin-monitor","opentamin-web"):
+              if not any(k.startswith("bundles/"+name+"/") and k.endswith((".js",".mjs")) for k in files): raise ValueError("missing compiled worker")
+          manifest={"schema":"opentamin.release-build.v1","source_sha":os.environ["GITHUB_SHA"],"source_tree":subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip(),"seal_sha256":os.environ["SEAL_SHA256"],"files":files,"deployment_allowed":False}
+          (root/"release-build.json").write_text(json.dumps(manifest,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
+          with tarfile.open(pathlib.Path(os.environ["RUNNER_TEMP"])/"source.tar.gz","w:gz") as tar:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file(): tar.add(p,arcname=p.relative_to(root).as_posix(),recursive=False)
+          PY
+          test "$(wc -c < "$RUNNER_TEMP/source.tar.gz")" -le 33554432
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: private-opentamin-source
+          name: private-opentamin-handoff-${{ inputs.artifact_kind }}
           path: ${{ runner.temp }}/source.tar.gz
           if-no-files-found: error
           retention-days: 1
@@ -38,21 +155,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
-          name: private-opentamin-source
+          name: private-opentamin-handoff-${{ inputs.artifact_kind }}
           path: ${{ runner.temp }}/handoff
       - name: Bind private bytes to short-lived GitHub identity
+        env:
+          ARTIFACT_KIND: ${{ inputs.artifact_kind }}
         run: |
           set -euo pipefail
           # Only the owner-owned HTTPS ingress is accepted. No credential-bearing redirect.
           HANDOFF_URL=https://release-ingress.opentamin.com/v1/handoff
           file="$RUNNER_TEMP/handoff/source.tar.gz"
           test -f "$file" && test ! -L "$file"
-          test "$(wc -c < "$file")" -le 8388608
+          case "$ARTIFACT_KIND" in source) cap=8388608; prefix="" ;; release-build) cap=33554432; prefix="release-build:" ;; *) exit 1 ;; esac
+          test "$(wc -c < "$file")" -le "$cap"
           digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
-          audience="urn:opentamin:release-handoff:v1:sha256:$digest"
+          audience="urn:opentamin:release-handoff:v1:${prefix}sha256:$digest"
           if ! token="$(curl --fail --silent --show-error --max-time 20 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"; then echo "::error::OIDC issuance failed"; exit 1; fi
           echo "::add-mask::$token"
           # Token is passed on stdin to curl config, not as an argument or log value.
           reply="$RUNNER_TEMP/handoff-receipt.json"
-          if ! printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --data-binary "@$file" --output "$reply" "$HANDOFF_URL"; then echo "::error::Ingress transport or admission failed (see owner-only boundary diagnostics)"; exit 1; fi
-          jq -e --arg sha "$GITHUB_SHA" --arg digest "$digest" --arg id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '.ok == true and .stage == "staged" and .deployment_allowed == false and .source_sha == $sha and .artifact_sha256 == $digest and .run_id == $id and .run_attempt == $attempt' "$reply" >/dev/null
+          if ! printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --header "X-Artifact-Kind: $ARTIFACT_KIND" --data-binary "@$file" --output "$reply" "$HANDOFF_URL"; then echo "::error::Ingress transport or admission failed (see owner-only boundary diagnostics)"; exit 1; fi
+          jq -e --arg sha "$GITHUB_SHA" --arg digest "$digest" --arg id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg kind "$ARTIFACT_KIND" '.ok == true and .stage == "staged" and .deployment_allowed == false and .source_sha == $sha and .artifact_sha256 == $digest and .run_id == $id and .run_attempt == $attempt and .artifact_kind == $kind' "$reply" >/dev/null

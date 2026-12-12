@@ -17,9 +17,9 @@ function token(hash=digest,changes={}){
  return text+"."+sign("RSA-SHA256",Buffer.from(text),pair.privateKey).toString("base64url");
 }
 const options={clock:()=>now,fetcher:async()=>new Response(JSON.stringify({keys:[jwk]}))};
-function world(t){
- const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON;");raw.exec(readFileSync(new URL("./migrations/0001_handoff.sql",import.meta.url),"utf8"));raw.exec(readFileSync(new URL("./migrations/0002_handoff_worm.sql",import.meta.url),"utf8"));raw.exec("PRAGMA recursive_triggers=OFF;");
- raw.prepare("INSERT INTO handoff_approvals VALUES(?,?,?,?,?,?)").run(source,workflow,"123","1",now+600,"fixture-ci");
+function world(t,kind="source"){
+ const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON;");raw.exec(readFileSync(new URL("./migrations/0001_handoff.sql",import.meta.url),"utf8"));raw.exec(readFileSync(new URL("./migrations/0002_handoff_worm.sql",import.meta.url),"utf8"));raw.exec(readFileSync(new URL("./migrations/0003_handoff_artifact_kind.sql",import.meta.url),"utf8"));raw.exec("PRAGMA recursive_triggers=OFF;");
+ raw.prepare("INSERT INTO handoff_approvals(source_sha,workflow_sha,run_id,run_attempt,expires_at,evidence_ref,artifact_kind) VALUES(?,?,?,?,?,?,?)").run(source,workflow,"123","1",now+600,"fixture-ci",kind);
  t.after(()=>raw.close());
  let failCheckpoint=false,failPut=false,puts=0;
  const db={prepare(sql){return{bind(...args){return{async first(){return raw.prepare(sql).get(...args)??null;},async run(){if(failCheckpoint&&sql.startsWith("INSERT INTO handoff_staged"))throw Error("injected");raw.prepare(sql).run(...args);return {success:true};}}}}}};
@@ -100,4 +100,20 @@ test("issuer transport exception is a typed fail-closed refusal, not an opaque i
  const response=await stageHandoff(request(),w.env,{...options,fetcher:async()=>{throw new TypeError("private runtime exception");},diagnostic:e=>events.push(e)});
  assert.equal(response.status,403);assert.deepEqual(events,[{event:"opentamin.handoff.denied",phase:"verification",code:"issuer_keys_unavailable"}]);
  assert.equal(count(w,"handoff_receipts"),0);assert.equal(w.objects.size,0);
+});
+
+test("build and source approvals cannot be interchanged; build has separate audience and object key",async t=>{
+ const w=world(t,"release-build");
+ assert.equal((await stageHandoff(request(),w.env,options)).status,403);
+ assert.equal((await stageHandoff(request({headers:{"x-artifact-kind":"release-build"}}),w.env,options)).status,403);
+ assert.equal(w.puts(),0);
+ const args={headers:{"x-artifact-kind":"release-build"},jwt:token(digest,{aud:artifactAudience(digest,"release-build")})};
+ const r=await stageHandoff(request(args),w.env,options);
+ assert.equal(r.status,200);assert.equal((await r.json()).artifact_kind,"release-build");
+ assert.ok([...w.objects.keys()][0].startsWith("release-build/"));
+ assert.equal((await stageHandoff(request(args),w.env,options)).status,200);
+ assert.equal(count(w,"handoff_receipts"),1);
+ const old=world(t);
+ assert.equal((await stageHandoff(request(args),old.env,options)).status,403);
+ assert.equal(old.puts(),0);
 });
