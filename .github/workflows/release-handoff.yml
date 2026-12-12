@@ -41,12 +41,10 @@ jobs:
           name: private-opentamin-source
           path: ${{ runner.temp }}/handoff
       - name: Bind private bytes to short-lived GitHub identity
-        env:
-          HANDOFF_URL: ${{ vars.OPENTAMIN_HANDOFF_URL }}
         run: |
           set -eu
           # Only the owner-owned HTTPS ingress is accepted. No credential-bearing redirect.
-          case "$HANDOFF_URL" in https://release-ingress.opentamin.com/v1/handoff) ;; *) exit 1;; esac
+          HANDOFF_URL=https://release-ingress.opentamin.com/v1/handoff
           file="$RUNNER_TEMP/handoff/source.tar.gz"
           test -f "$file" && test ! -L "$file"
           test "$(wc -c < "$file")" -le 8388608
