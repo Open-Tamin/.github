@@ -1,0 +1,56 @@
+name: Pinned OpenTamin source handoff
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  archive:
+    if: github.repository == 'Open-Tamin/platform' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Archive exact tracked source without executing it
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git archive --format=tar.gz --output="$RUNNER_TEMP/source.tar.gz" HEAD
+          test "$(wc -c < "$RUNNER_TEMP/source.tar.gz")" -le 8388608
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: private-opentamin-source
+          path: ${{ runner.temp }}/source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+  attest:
+    needs: archive
+    if: github.repository == 'Open-Tamin/platform' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: private-opentamin-source
+          path: ${{ runner.temp }}/handoff
+      - name: Bind private bytes to short-lived GitHub identity
+        run: |
+          set -eu
+          # Only the owner-owned HTTPS ingress is accepted. No credential-bearing redirect.
+          HANDOFF_URL=https://release-ingress.opentamin.com/v1/handoff
+          file="$RUNNER_TEMP/handoff/source.tar.gz"
+          test -f "$file" && test ! -L "$file"
+          test "$(wc -c < "$file")" -le 8388608
+          digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
+          audience="urn:opentamin:release-handoff:v1:sha256:$digest"
+          token="$(curl --fail --silent --show-error --max-time 20 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"
+          echo "::add-mask::$token"
+          # Token is passed on stdin to curl config, not as an argument or log value.
+          printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --data-binary "@$file" "$HANDOFF_URL" | jq -e '.ok == true and .stage == "staged" and .deployment_allowed == false'

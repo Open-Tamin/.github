@@ -1,0 +1,23 @@
+# Isolated private source staging only; no production deployment credential.
+name = "opentamin-release-ingress"
+main = "handoff-stage.mjs"
+compatibility_date = "2026-12-11"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "release-ingress.opentamin.com"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "opentamin-release-handoff"
+database_id = "4925648b-9834-4399-b0e9-bc88c7183082"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "opentamin-release-artifacts"
+
+[observability]
+enabled = true
