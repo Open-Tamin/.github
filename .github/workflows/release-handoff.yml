@@ -148,7 +148,7 @@ jobs:
     needs: archive
     if: github.repository == 'Open-Tamin/platform' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -170,8 +170,22 @@ jobs:
           test "$(wc -c < "$file")" -le "$cap"
           digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
           audience="urn:opentamin:release-handoff:v1:${prefix}sha256:$digest"
-          if ! token="$(curl --fail --silent --show-error --max-time 20 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"; then echo "::error::OIDC issuance failed"; exit 1; fi
-          echo "::add-mask::$token"
+          deadline=$((SECONDS+480))
+          ready=no
+          probe="$RUNNER_TEMP/handoff-readiness.json"
+          # Wait only for independent admission, never transfer private bytes while waiting.
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if ! token="$(curl --fail --silent --show-error --max-time 15 --get --data-urlencode "audience=$audience" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"; then echo "::error::OIDC issuance failed"; exit 1; fi
+            echo "::add-mask::$token"
+            if ! status="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --silent --show-error --max-time 12 --request POST --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --header "X-Artifact-Kind: $ARTIFACT_KIND" --output "$probe" --write-out '%{http_code}' "$HANDOFF_URL/readiness")"; then echo "::error::Readiness transport failed"; exit 1; fi
+            if [ "$status" = 200 ]; then
+              jq -e --arg sha "$GITHUB_SHA" --arg digest "$digest" --arg id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg kind "$ARTIFACT_KIND" '.ok == true and .stage == "ready-to-stage" and .deployment_allowed == false and .source_sha == $sha and .artifact_sha256 == $digest and .run_id == $id and .run_attempt == $attempt and .artifact_kind == $kind' "$probe" >/dev/null
+              ready=yes; break
+            fi
+            test "$status" = 403 || { echo "::error::Unexpected readiness response"; exit 1; }
+            sleep 15
+          done
+          test "$ready" = yes || { echo "::error::Exact independent admission not ready within bounded window"; exit 1; }
           # Token is passed on stdin to curl config, not as an argument or log value.
           reply="$RUNNER_TEMP/handoff-receipt.json"
           if ! printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --fail --silent --show-error --max-time 90 --request POST --header "Content-Type: application/gzip" --header "X-Run-Id: $GITHUB_RUN_ID" --header "X-Run-Attempt: $GITHUB_RUN_ATTEMPT" --header "X-Artifact-SHA256: $digest" --header "X-Artifact-Kind: $ARTIFACT_KIND" --data-binary "@$file" --output "$reply" "$HANDOFF_URL"; then echo "::error::Ingress transport or admission failed (see owner-only boundary diagnostics)"; exit 1; fi

@@ -117,3 +117,31 @@ test("build and source approvals cannot be interchanged; build has separate audi
  assert.equal((await stageHandoff(request(args),old.env,options)).status,403);
  assert.equal(old.puts(),0);
 });
+
+test("authenticated readiness is read-only, rejects unapproved and cross-kind attempts, then allows the exact stage",async t=>{
+ const w=world(t,"release-build"),events=[],opt={...options,diagnostic:e=>events.push(e)};
+ const jwt=token(digest,{aud:artifactAudience(digest,"release-build")});
+ const headers={"x-run-id":"123","x-run-attempt":"1","x-artifact-sha256":digest,"x-artifact-kind":"release-build",authorization:"Bearer "+jwt};
+ const ready=(overrides={},body=undefined)=>new Request("https://release-ingress.opentamin.com/v1/handoff/readiness",{method:"POST",headers:{...headers,...overrides},...(body===undefined?{}:{body})});
+ for(const req of [ready({"x-run-attempt":"2"}),ready({"x-artifact-kind":"source"}),ready({authorization:"Bearer invalid"}),ready({},payload),ready({authorization:"Bearer "+token(digest,{aud:artifactAudience(digest,"release-build"),exp:now+119})})]){
+  assert.equal((await stageHandoff(req,w.env,opt)).status,403);
+ }
+ assert.ok(!events.some(e=>e.code==="approval_missing_or_expired"));
+ const response=await stageHandoff(ready(),w.env,opt);assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{ok:true,stage:"ready-to-stage",source_sha:source,artifact_sha256:digest,artifact_kind:"release-build",run_id:"123",run_attempt:"1",deployment_allowed:false});
+ assert.equal(count(w,"handoff_receipts"),0);assert.equal(count(w,"handoff_staged"),0);assert.equal(w.puts(),0);
+ const final=await stageHandoff(request({jwt,headers:{"x-artifact-kind":"release-build"}}),w.env,opt);
+ assert.equal(final.status,200);assert.equal(count(w,"handoff_receipts"),1);assert.equal(count(w,"handoff_staged"),1);
+});
+test("attestor waits boundedly for exact readiness before one private payload upload",()=>{
+ const yaml=readFileSync(new URL("../.github/workflows/release-handoff.yml",import.meta.url),"utf8");
+ const at=yaml.indexOf("  attest:\n");assert.ok(at>0);const job=yaml.slice(at);
+ assert.match(job,/timeout-minutes: 15/);
+ assert.match(job,/deadline=\$\(\(SECONDS\+480\)\)/);
+ assert.match(job,/while \[ "\$SECONDS" -lt "\$deadline" \]/);
+ assert.match(job,/ready-to-stage/);
+ assert.ok(job.indexOf('"$HANDOFF_URL/readiness"')<job.indexOf('--data-binary "@$file"'));
+ assert.equal((job.match(/--data-binary "@\$file"/g)||[]).length,1);
+ assert.match(job,/test "\$ready" = yes/);
+ assert.doesNotMatch(job,/--location|--insecure/);
+});
