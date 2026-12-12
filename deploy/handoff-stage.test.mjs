@@ -89,3 +89,15 @@ test("denial diagnostics distinguish missing admission, verified claim mismatch 
  assert.ok(!JSON.stringify(events).includes("private-test-value"));
  assert.ok(!JSON.stringify(events).includes(source));
 });
+
+
+test("deployed Cloudflare runtime explicitly enables the redirect refusal used by verifier",()=>{
+ const config=readFileSync(new URL("./wrangler.toml",import.meta.url),"utf8");
+ assert.match(config,/^compatibility_flags\s*=\s*\["fetch_redirect_error"\]\s*$/m);
+});
+test("issuer transport exception is a typed fail-closed refusal, not an opaque internal failure",async t=>{
+ const w=world(t),events=[];
+ const response=await stageHandoff(request(),w.env,{...options,fetcher:async()=>{throw new TypeError("private runtime exception");},diagnostic:e=>events.push(e)});
+ assert.equal(response.status,403);assert.deepEqual(events,[{event:"opentamin.handoff.denied",phase:"verification",code:"issuer_keys_unavailable"}]);
+ assert.equal(count(w,"handoff_receipts"),0);assert.equal(w.objects.size,0);
+});

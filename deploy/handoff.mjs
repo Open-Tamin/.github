@@ -54,7 +54,8 @@ function validateClaims(c,p,digest,now){
  return Object.freeze({schema:"opentamin.release-handoff-proof.v1",source_sha:p.sourceSha,workflow_sha:p.workflowSha,run_id:p.runId,run_attempt:p.runAttempt,artifact_sha256:digest,token_id:c.jti,expires_at:c.exp,stage:"verified-source-handoff",deployment_allowed:false});
 }
 async function fetchKeys(fetcher){
- const response=await fetcher(JWKS,{method:"GET",redirect:"error",signal:AbortSignal.timeout(8000)});
+ let response;
+ try{response=await fetcher(JWKS,{method:"GET",redirect:"error",signal:AbortSignal.timeout(8000)});}catch{deny("issuer keys unavailable");}
  if(!response.ok||!response.body)deny("issuer keys unavailable");
  const reader=response.body.getReader(),chunks=[];let size=0;
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536){await reader.cancel();deny("issuer keys too large");}chunks.push(value);}}finally{reader.releaseLock();}
