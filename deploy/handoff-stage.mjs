@@ -22,13 +22,15 @@ async function approval(db,id,attempt){
 }
 export async function stageHandoff(request,{DB:db,ARTIFACTS:bucket},{clock=()=>Math.floor(Date.now()/1000),fetcher=fetch,diagnostic=logDiagnostic}={}){
  const url=new URL(request.url);
- if(request.method!=="POST"||url.pathname!=="/v1/handoff"||url.search)return json(404,{ok:false});
+ const readiness=url.pathname==="/v1/handoff/readiness";
+ if(request.method!=="POST"||(!readiness&&url.pathname!=="/v1/handoff")||url.search)return json(404,{ok:false});
  let phase="request";
  try{
   const id=request.headers.get("x-run-id"),attempt=request.headers.get("x-run-attempt"),digest=request.headers.get("x-artifact-sha256"),auth=request.headers.get("authorization");
   if(!decimal(id)||!decimal(attempt)||!isSha(digest))deny("request_identity");
   if(!auth?.startsWith("Bearer ")||auth.length>16400)deny("authorization_header");
-  if(request.headers.get("content-type")!=="application/gzip")deny("content_type");
+  if(readiness){if(request.body||![null,"0"].includes(request.headers.get("content-length")))deny("readiness_body");}
+  else if(request.headers.get("content-type")!=="application/gzip")deny("content_type");
   phase="approval";
   const approved=await approval(db,id,attempt),now=clock();
   if(!approved||!Number.isSafeInteger(approved.expires_at)||approved.expires_at<=now)deny("approval_missing_or_expired");
@@ -38,6 +40,11 @@ export async function stageHandoff(request,{DB:db,ARTIFACTS:bucket},{clock=()=>M
   // Authenticate the claimed content digest before accepting any bytes, then verify actual bytes.
   phase="verification";
   const proof=await verifyHandoff({jwt:auth.slice(7),verifiedDigest:digest,policy,clock,fetcher});
+  if(readiness){
+   // Pure observation: same signed proof and exact independent approval, no bytes, no writes.
+   const at=clock();if(Math.min(approved.expires_at,proof.expires_at)<=at+120)deny("readiness_expiry");
+   return json(200,{ok:true,stage:"ready-to-stage",source_sha:proof.source_sha,artifact_sha256:digest,artifact_kind:kind,run_id:id,run_attempt:attempt,deployment_allowed:false});
+  }
   phase="body";
   const content=await bytes(request,CAPS[kind]);
   if(hex(await crypto.subtle.digest("SHA-256",content))!==digest)deny("digest_mismatch");
@@ -66,7 +73,8 @@ export async function stageHandoff(request,{DB:db,ARTIFACTS:bucket},{clock=()=>M
   return json(200,{ok:true,stage:"staged",source_sha:proof.source_sha,artifact_sha256:digest,artifact_kind:kind,run_id:id,run_attempt:attempt,deployment_allowed:false});
  }catch(error){ // Fixed operational evidence only; no raw exception, token, claim, bytes or untrusted header.
   const code=error instanceof StageDenied?error.code:handoffDiagnostic(error);
-  try{diagnostic({event:"opentamin.handoff.denied",phase,code});}catch{ /* A diagnostic sink failure must not alter the fail-closed response. */ }
+  // An absent approval during readiness polling is expected, not a failed transfer.
+  if(!(readiness&&code==="approval_missing_or_expired"))try{diagnostic({event:"opentamin.handoff.denied",phase,code});}catch{ /* A diagnostic sink failure must not alter the fail-closed response. */ }
   return json(403,{ok:false,error:"handoff_denied"});
  }
 }
