@@ -13,6 +13,7 @@ export const SOURCE = "https://pub-0606a30e9cbf48169d4823ebeaec8395.r2.dev/kit-m
 export const OWNER_REPO = "Open-Tamin/.github";
 const digits = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
+const FLOOR = JSON.parse(readFileSync(new URL("./supply-floor.json",import.meta.url),"utf8"));
 const sha = buf => createHash("sha256").update(buf).digest("hex");
 const exec = (args) => execFileSync("gh", args, { encoding:"utf8", stdio:["ignore","pipe","pipe"], timeout:120000, env:process.env });
 
@@ -25,6 +26,30 @@ export function validateSource(doc) {
   assert.ok(Number.isInteger(doc.archive.bytes) && doc.archive.bytes>10000 && doc.archive.bytes<100000000,"bounded artifact size");
   assert.equal(doc.archive.url,"https://pub-0606a30e9cbf48169d4823ebeaec8395.r2.dev/kit-"+doc.sha+".tar.gz","content addressed upstream archive");
   return doc;
+}
+// The owner records the tested minimum source once; future descendants remain automatic.
+// Missing history is not proof of ancestry. Advance the floor by reviewed evidence, not by skipping it.
+export function requireSupplyFloor(doc,floor=FLOOR) {
+  validateSource(doc);
+  assert.equal(floor?.schema,"opentamin.kit-supply-floor.v1");
+  assert.match(floor.minimum_sha,digits);
+  assert.match(floor.evidence?.reviewed_sha,digits);
+  assert.match(floor.evidence?.identical_tree_sha,digits);
+  assert.ok(Number.isSafeInteger(floor.evidence?.successful_pr_run_id)&&floor.evidence.successful_pr_run_id>0);
+  assert.ok(Number.isSafeInteger(floor.evidence?.published_head_run_id)&&floor.evidence.published_head_run_id>0);
+  const history=doc.recent;
+  assert.ok(Array.isArray(history)&&history.length>0&&history.length<=1000,"bounded first-parent history required");
+  assert.equal(history[0]?.sha,doc.sha,"head must match history");
+  assert.ok(history.every(x=>digits.test(x?.sha||"")),"invalid history");
+  assert.equal(new Set(history.map(x=>x.sha)).size,history.length,"duplicate history");
+  assert.ok(history.some(x=>x.sha===floor.minimum_sha),"published Kit does not prove the required reviewed supply floor");
+  return doc;
+}
+function requireOwnerHead(){
+  const local=process.env.GITHUB_SHA;
+  if(!digits.test(local||""))throw Error("Exact owner main commit is required");
+  const observed=exec(["api","repos/"+OWNER_REPO+"/git/ref/heads/main","--jq",".object.sha"]).trim();
+  if(observed!==local)throw Error("Owner main changed; refuse stale mirror publication");
 }
 export function mirrorDocument(doc) {
   validateSource(doc);
@@ -61,13 +86,14 @@ export async function sync() {
   if(!process.env.GH_TOKEN)throw Error("GH_TOKEN is required only to publish the verified public release");
   if(process.env.GITHUB_REF!=="refs/heads/main" || process.env.GITHUB_REPOSITORY!==OWNER_REPO)
     throw Error("Only reviewed Open-Tamin/.github main may publish the mirror");
+  requireOwnerHead();
   const manifestBytes=await download(SOURCE,300000);
-  const canonical=validateSource(JSON.parse(manifestBytes.toString("utf8")));
+  const canonical=requireSupplyFloor(JSON.parse(manifestBytes.toString("utf8")));
   const artifact=await download(canonical.archive.url,100000000);
   if(artifact.length!==canonical.archive.bytes || sha(artifact)!==canonical.archive.sha256)
     throw Error("Mirror rejected: archive bytes/hash do not match canonical Kit manifest");
   // A newer upstream head may have been published while the archive was downloading.
-  const latest=validateSource(JSON.parse((await download(SOURCE,300000)).toString("utf8")));
+  const latest=requireSupplyFloor(JSON.parse((await download(SOURCE,300000)).toString("utf8")));
   if(latest.sha!==canonical.sha||latest.archive.sha256!==canonical.archive.sha256||latest.archive.bytes!==canonical.archive.bytes)
     throw Error("Upstream head changed during mirror acquisition; retry from the new head");
   const mirrored=mirrorDocument(canonical);
@@ -93,9 +119,11 @@ export async function sync() {
       if(got.sha!==canonical.sha || got.archive.sha256!==canonical.archive.sha256 ||
          sha(gotBytes)!==canonical.archive.sha256 || JSON.stringify(got)!==JSON.stringify(mirrored))
         throw Error("Existing release differs from source: refuse replacement");
+      requireOwnerHead();
       exec(["release","edit",tag,"--repo",OWNER_REPO,"--latest"]);
       console.log("Verified existing immutable Open-Tamin mirror: "+tag);
     } else {
+      requireOwnerHead();
       exec(["release","create",tag,manifest,tar,"--repo",OWNER_REPO,
         "--title","Open-Tamin verified Kit supply "+canonical.sha.slice(0,12),
         "--notes","Verified content-addressed mirror of public Kit SHA "+canonical.sha+

@@ -1,0 +1,11 @@
+{
+  "schema": "opentamin.kit-supply-floor.v1",
+  "minimum_sha": "a129f489aa0540f0a8e92665e7b959e9258db5f9",
+  "evidence": {
+    "reviewed_sha": "82b3763ba787895c74919b852e4f2d6acb72d050",
+    "identical_tree_sha": "d10c23c7c37263e6ea9b582f582e6a1b8202d8c2",
+    "successful_pr_run_id": 48978627199,
+    "published_head_run_id": 48981829025,
+    "reason": "Canonical reusable workflow timeout ownership required by OpenTamin #53"
+  }
+}
