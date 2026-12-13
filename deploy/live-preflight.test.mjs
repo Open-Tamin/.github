@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import {inspectEstate} from "./live-preflight.mjs";
 import {CONFIG} from "./opentamin.mjs";
 const old="b".repeat(40),account="c".repeat(32),version="12345678-1234-1234-1234-123456789012";
-const secret="fixture-private-value",env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main",CLOUDFLARE_API_TOKEN:secret,CLOUDFLARE_ACCOUNT_ID:account,OPS_NOTIFY_TO:secret,KISH_ACCESS_PASSWORD:secret,KISH_SESSION_SECRET:secret,KISH_VIDEO_PASSWORD:secret};
+const secret="fixture-private-value",env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main",CLOUDFLARE_API_TOKEN:secret,CLOUDFLARE_ACCOUNT_ID:account};
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{"content-type":"application/json"}});
-function fixture({exposed=false,healthUnavailable=false,missingZone=false,unreadableWorker=false}={}){
+function fixture({exposed=false,healthUnavailable=false,missingZone=false,unreadableWorker=false,missingVideoBinding=false}={}){
  const calls=[];
  const fetcher=async(url,opts)=>{
   calls.push({url,method:opts.method});assert.equal(opts.method,"GET");
@@ -22,7 +22,7 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
    else if(p.endsWith("/deployments"))result={deployments:[{versions:[{version_id:version,percentage:100}]}]};
    else if(p.endsWith("/secrets")){
     if(unreadableWorker&&p.endsWith("/opentamin-monitor/secrets"))return json({},403);
-    result=p.endsWith("/opentamin-web/secrets")?[{name:"KISH_VIDEO_PASSWORD"},{name:"UNRELATED_SECRET_NAME"}]:[];
+    result=p.endsWith("/opentamin-web/secrets")?[...(!missingVideoBinding?[{name:"KISH_VIDEO_PASSWORD"}]:[]),{name:"UNRELATED_SECRET_NAME"}]:[];
    }else throw Error("unexpected cloud route");
    return json({success:true,result});
   }
@@ -39,29 +39,31 @@ test("audit never asserts release authority even with a complete estate; no cros
  const report=await inspectEstate({env,fetcher});
  assert.equal(report.estateOk,true,JSON.stringify(report.reasons));
  assert.equal(report.releaseAllowed,false);
- assert.ok(report.releaseBlockers.includes("NATIVE_RELEASE_CUTOVER_UNVERIFIED"));
+ assert.ok(report.releaseBlockers.includes("SEALED_BUILD_EXECUTOR_UNVERIFIED"));
  assert.equal(CONFIG.release_execution.automatic_mutation,false);
- assert.equal(report.checks.runtimeSecrets.authority,"historical-contract-projection");
+ assert.equal(report.checks.runtimeSecrets.authority,"reviewed-source-contract-projection");
  assert.ok(calls.every(c=>c.method==="GET"));
  for(const value of [secret,account,"UNRELATED_SECRET_NAME"])assert.equal(JSON.stringify(report).includes(value),false);
 });
-test("all missing protected inputs and independent live exposure are reported",async()=>{
+test("all missing audit capabilities and independent live exposure are reported",async()=>{
  const {calls,fetcher}=fixture({exposed:true,healthUnavailable:true});
  const report=await inspectEstate({env:{GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},fetcher});
  assert.equal(report.estateOk,false);assert.equal(report.releaseAllowed,false);
- for(const k of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"])assert.ok(report.reasons.includes("missing protected release capability "+k));
- assert.ok(report.reasons.includes("required protected input unavailable KISH_ACCESS_PASSWORD"));
+ for(const k of ["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID"])assert.ok(report.reasons.includes("missing read-only audit capability "+k));
+ assert.ok(report.reasons.includes("Worker secret inventory unavailable opentamin-web"));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
  assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
  assert.ok(calls.every(c=>c.url.startsWith(CONFIG.origin)));
 });
-test("live secret existence never substitutes for protected input",async()=>{
+test("existing runtime binding is observed without protected secret material; no production authority",async()=>{
  const {fetcher}=fixture({unreadableWorker:true});
- const report=await inspectEstate({env:{...env,KISH_VIDEO_PASSWORD:""},fetcher});
- assert.equal(report.estateOk,false);
- assert.ok(report.reasons.includes("required protected input unavailable KISH_VIDEO_PASSWORD"));
+ const report=await inspectEstate({env,fetcher});
+ assert.equal(report.releaseAllowed,false);
  assert.equal(report.checks.runtimeSecrets.rows.find(x=>x.name==="KISH_VIDEO_PASSWORD").live,true);
  assert.equal(report.checks.bindings.workers["opentamin-monitor"].status,"unavailable");
+ assert.equal("supplied" in report.checks.runtimeSecrets.rows[0],false);
+ const missing=await inspectEstate({env,fetcher:fixture({missingVideoBinding:true}).fetcher});
+ assert.equal(missing.estateOk,false);assert.ok(missing.reasons.includes("required existing Worker binding absent KISH_VIDEO_PASSWORD"));
 });
 test("wrong zone and exposed asset are independent; non-owner ref makes no requests",async()=>{
  const {fetcher,calls}=fixture({exposed:true,missingZone:true});
@@ -72,4 +74,13 @@ test("wrong zone and exposed asset are independent; non-owner ref makes no reque
  const n=calls.length;
  const denied=await inspectEstate({env:{...env,GITHUB_REF:"refs/heads/feature"},fetcher});
  assert.equal(denied.releaseAllowed,false);assert.equal(calls.length,n);
+});
+
+test("read-only workflow has no production runtime secret injection or obsolete binding requirements",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const yaml=readFileSync(new URL("../.github/workflows/opentamin-live-preflight.yml",import.meta.url),"utf8");
+ assert.deepEqual(CONFIG.audit_secret_names,["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID"]);
+ assert.deepEqual(CONFIG.runtime_secret_observation.bindings,[{worker:"opentamin-web",name:"KISH_VIDEO_PASSWORD"}]);
+ assert.doesNotMatch(yaml,/secrets\.(?:OPS_NOTIFY_TO|KISH_ACCESS_PASSWORD|KISH_SESSION_SECRET|KISH_VIDEO_PASSWORD)/);
+ assert.equal(CONFIG.release_execution.automatic_mutation,false);
 });
