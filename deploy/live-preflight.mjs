@@ -6,7 +6,7 @@ import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
 import {inspectLive,estateProblems,rollbackProblems,CONFIG} from "./opentamin.mjs";
-const CORE=["CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","OPS_NOTIFY_TO"];
+const CORE=CONFIG.audit_secret_names;
 const OBSERVED=CONFIG.audit_secret_names;
 const HEX=/^[a-f0-9]{40}$/;
 const present=x=>typeof x==="string"&&x.trim().length>0;
@@ -31,26 +31,24 @@ export async function workerSecretNames(env,fetcher=fetch){
  }));
  return Object.fromEntries(results);
 }
-export function observedSecrets(env,bindings){
+export function observedSecrets(bindings){
  const projection=CONFIG.runtime_secret_observation;
  const rows=projection.bindings.map(({worker,name})=>{
-  const supplied=present(env[name]);
   const observed=bindings?.[worker]?.status==="read";
   const live=observed?bindings[worker].value.has(name):null;
-  // Required protected input must be supplied, even if a prior Worker binding exists.
-  // This observation is not proof of material equality or authority.
-  return {name,worker,supplied,live,liveInventory:observed?"read":"unavailable"};
+  // Presence-only observation: do not read or request production secret values.
+  return {name,worker,live,liveInventory:observed?"read":"unavailable"};
  });
- return {sourceSha:projection.source_sha,authority:"historical-contract-projection",rows};
+ return {sourceSha:projection.source_sha,authority:"reviewed-source-contract-projection",rows};
 }
 export async function inspectEstate({env=process.env,fetcher=fetch,now=()=>new Date().toISOString()}={}){
- const report={schema:"opentamin.estate-audit.v3",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",estateOk:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"protected App/native release execution not verified"],reasons:[],checks:{}};
+ const report={schema:"opentamin.estate-audit.v3",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",estateOk:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"protected single-writer Kit execution, rollback and all drills not verified"],reasons:[],checks:{}};
  if(env.GITHUB_REPOSITORY!==CONFIG.owner||env.GITHUB_REF!=="refs/heads/main"){
   report.reasons.push("owner main required");return report;
  }
  report.checks.capabilities=Object.fromEntries(OBSERVED.map(k=>[k,present(env[k])]));
- for(const k of CORE)if(!report.checks.capabilities[k])report.reasons.push("missing protected release capability "+k);
- const cf=CORE.slice(0,2).every(k=>report.checks.capabilities[k]);
+ for(const k of CORE)if(!report.checks.capabilities[k])report.reasons.push("missing read-only audit capability "+k);
+ const cf=CORE.every(k=>report.checks.capabilities[k]);
  const skip={status:"not-authorised"};
  const [inventory,rollback,live,bindings]=await Promise.all([
   cf?probe(()=>inspectCloudflare(env,fetcher)):skip,
@@ -65,12 +63,12 @@ export async function inspectEstate({env=process.env,fetcher=fetch,now=()=>new D
  if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true,missing:inventory.value.missing,routeMatched:inventory.value.routeMatched};
  if(rollback.status==="read")report.checks.rollback={status:"read",ok:rollback.value.ok===true};
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
- if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:OBSERVED.filter(k=>bindings.value[w]?.value?.has(k))}]))};
+ if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
  report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
- report.checks.runtimeSecrets=observedSecrets(env,bindings.value);
+ report.checks.runtimeSecrets=observedSecrets(bindings.value);
  for(const row of report.checks.runtimeSecrets.rows){
-  if(!row.supplied)report.reasons.push("required protected input unavailable "+row.name);
   if(row.liveInventory!=="read")report.reasons.push("Worker secret inventory unavailable "+row.worker);
+  else if(!row.live)report.reasons.push("required existing Worker binding absent "+row.name);
  }
  report.reasons=[...new Set(report.reasons)];
  report.estateOk=report.reasons.length===0;
