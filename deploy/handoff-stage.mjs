@@ -9,6 +9,20 @@ class StageDenied extends Error {constructor(code){super("HANDOFF_STAGE_DENIED")
 const deny=(code="stage_refusal")=>{throw new StageDenied(code);};
 const logDiagnostic=event=>console.warn(JSON.stringify(event));
 const json=(status,body)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"}});
+// Workers may expose a stream for an empty POST (Content-Length: 0).
+// Inspect only a bounded prefix, never buffer a readiness payload or trust its header alone.
+async function assertEmptyReadiness(request){
+ if(![null,"0"].includes(request.headers.get("content-length")))deny("readiness_body");
+ if(!request.body)return;
+ const reader=request.body.getReader();let timer;
+ try{
+  const empty=await Promise.race([(async()=>{
+   for(let i=0;i<2;i++){const part=await reader.read();if(part.done)return true;if(part.value?.byteLength!==0)return false;}
+   return false;
+  })(),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),2000);})]);
+  if(!empty)deny("readiness_body");
+ }finally{clearTimeout(timer);void reader.cancel().catch(()=>{});reader.releaseLock();}
+}
 async function bytes(request,cap){
  const raw=request.headers.get("content-length");
  if(!raw||!decimal(raw)||Number(raw)>cap||!request.body)deny("body_length");
@@ -29,7 +43,7 @@ export async function stageHandoff(request,{DB:db,ARTIFACTS:bucket},{clock=()=>M
   const id=request.headers.get("x-run-id"),attempt=request.headers.get("x-run-attempt"),digest=request.headers.get("x-artifact-sha256"),auth=request.headers.get("authorization");
   if(!decimal(id)||!decimal(attempt)||!isSha(digest))deny("request_identity");
   if(!auth?.startsWith("Bearer ")||auth.length>16400)deny("authorization_header");
-  if(readiness){if(request.body||![null,"0"].includes(request.headers.get("content-length")))deny("readiness_body");}
+  if(readiness)await assertEmptyReadiness(request);
   else if(request.headers.get("content-type")!=="application/gzip")deny("content_type");
   phase="approval";
   const approved=await approval(db,id,attempt),now=clock();
