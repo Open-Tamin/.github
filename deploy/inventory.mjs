@@ -3,7 +3,19 @@
 import { readFileSync } from "node:fs";
 const CONFIG=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
 const ID=/^[a-fA-F0-9]{32}$/;
-const PREFIX="https://api.cloudflare.com/client/v4";
+// Authentication is held by the existing owner-side Cloudflare API client, never by CI.
+function reader(connection){
+ const account=connection?.account;
+ if(!ID.test(account||"")||typeof connection?.get!=="function")throw Error("T=0 DENIED: owner Cloudflare read capability unavailable");
+ return {account,get:async(path)=>{
+  const scoped=path.startsWith("/accounts/"+account+"/")||path==="/zones?name=opentamin.com&account.id="+account||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
+  if(!scoped)throw Error("T=0 DENIED: Cloudflare read outside declared boundary");
+  const data=await connection.get(path);
+  if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request");
+  return data.result;
+ }};
+}
+export {reader as ownerCloudflareReader};
 const expected={
   workers:[...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)],
   d1:["opentamin-web","opentamin-monitor"],
@@ -20,25 +32,14 @@ export function inventoryVerdict(actual) {
     Object.values(routeMatched).every(Boolean),
   missing,routeMatched,zoneMatched:actual.zone==="opentamin.com"};
 }
-export async function inspectCloudflare({CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_ACCOUNT_ID:account}={},fetcher=fetch) {
- if(!ID.test(account||"")||!token)throw Error("T=0 DENIED: OpenTamin Cloudflare credential or account boundary missing");
+export async function inspectCloudflare(connection) {
+ const {account,get}=reader(connection);
  const endpoints={
   workers:"/accounts/"+account+"/workers/scripts",
   d1:"/accounts/"+account+"/d1/database",
   r2:"/accounts/"+account+"/r2/buckets",
   zones:"/zones?name=opentamin.com&account.id="+account
  };
- async function get(path) {
-  const response=await fetcher(PREFIX+path,{
-    method:"GET",redirect:"error",
-    headers:{authorization:"Bearer "+token,accept:"application/json"},
-    signal:AbortSignal.timeout(12000)
-  });
-  if(!response.ok)throw Error("T=0 DENIED: Cloudflare inventory HTTP "+response.status);
-  const data=await response.json();
-  if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request");
-  return data.result;
- }
  const [workers,d1,r2,zones]=await Promise.all(Object.values(endpoints).map(get));
  const ownedZone=Array.isArray(zones)?zones.find(z=>z.name==="opentamin.com"&&z.account?.id===account):null;
  const routes=ownedZone?.id?await get("/zones/"+ownedZone.id+"/workers/routes"):[];
@@ -63,16 +64,11 @@ export async function inspectCloudflare({CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_A
 }
 
 /** Exact rollback metadata, without retrieving any secret values. Only the declared Workers. */
-export async function inspectRollback({CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_ACCOUNT_ID:account}={},fetcher=fetch){
- if(!ID.test(account||"")||!token)throw Error("T=0 DENIED: Cloudflare account boundary missing");
- const get=async path=>{
-   const r=await fetcher(PREFIX+"/accounts/"+account+path,{method:"GET",redirect:"error",headers:{authorization:"Bearer "+token,accept:"application/json"},signal:AbortSignal.timeout(12000)});
-   if(!r.ok)throw Error("T=0 DENIED: rollback inventory HTTP "+r.status);
-   const j=await r.json();if(j?.success!==true)throw Error("T=0 DENIED: rollback inventory rejected");return j.result;
- };
+export async function inspectRollback(connection){
+ const {account,get}=reader(connection);
  const workers=Object.fromEntries(await Promise.all(CONFIG.workers.map(async name=>{
    const base="/workers/scripts/"+encodeURIComponent(name);
-   const [s,d]=await Promise.all([get(base+"/settings"),get(base+"/deployments")]);
+   const [s,d]=await Promise.all([get("/accounts/"+account+base+"/settings"),get("/accounts/"+account+base+"/deployments")]);
    const commit=s?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
    const versions=d?.deployments?.[0]?.versions;
    const version=versions?.length===1&&versions[0].percentage===100?versions[0].version_id:null;
