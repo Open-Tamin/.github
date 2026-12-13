@@ -14,8 +14,8 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
   if(u.hostname==="api.cloudflare.com"){
    let result;
    if(p.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
-   else if(p.endsWith("/d1/database"))result=[{name:"opentamin-web"},{name:"opentamin-monitor"}];
-   else if(p.endsWith("/r2/buckets"))result={buckets:[{name:"opentamin-backups"},{name:"opentamin-kish-media"}]};
+   else if(p.endsWith("/d1/database"))result=[{name:u.searchParams.get("name")}];
+   else if(p.includes("/r2/buckets/"))result={name:p.split("/").at(-1)};
    else if(p.endsWith("/zones"))result=missingZone?[]:[{id:"d".repeat(32),name:"opentamin.com",account:{id:account}}];
    else if(p.endsWith("/workers/routes"))result=CONFIG.protectedSurfaces.map(s=>({pattern:s.route,script:s.worker}));
    else if(p.endsWith("/settings"))result={bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]};
