@@ -8,7 +8,9 @@ function reader(connection){
  const account=connection?.account;
  if(!ID.test(account||"")||typeof connection?.get!=="function")throw Error("T=0 DENIED: owner Cloudflare read capability unavailable");
  return {account,get:async(path)=>{
-  const scoped=path.startsWith("/accounts/"+account+"/")||path==="/zones?name=opentamin.com&account.id="+account||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
+  const base="/accounts/"+account;
+  const allowed=new Set([base+"/workers/scripts",...expected.d1.map(n=>base+"/d1/database?name="+encodeURIComponent(n)),...expected.r2.map(n=>base+"/r2/buckets/"+encodeURIComponent(n)),...CONFIG.workers.flatMap(n=>["settings","deployments","secrets"].map(k=>base+"/workers/scripts/"+encodeURIComponent(n)+"/"+k)),"/zones?name=opentamin.com&account.id="+account]);
+  const scoped=allowed.has(path)||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
   if(!scoped)throw Error("T=0 DENIED: Cloudflare read outside declared boundary");
   const data=await connection.get(path);
   if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request");
@@ -36,18 +38,21 @@ export async function inspectCloudflare(connection) {
  const {account,get}=reader(connection);
  const endpoints={
   workers:"/accounts/"+account+"/workers/scripts",
-  d1:"/accounts/"+account+"/d1/database",
-  r2:"/accounts/"+account+"/r2/buckets",
   zones:"/zones?name=opentamin.com&account.id="+account
  };
- const [workers,d1,r2,zones]=await Promise.all(Object.values(endpoints).map(get));
+ const [workers,d1Pages,r2,zones]=await Promise.all([
+  get(endpoints.workers),
+  Promise.all(expected.d1.map(n=>get("/accounts/"+account+"/d1/database?name="+encodeURIComponent(n)))),
+  Promise.all(expected.r2.map(n=>get("/accounts/"+account+"/r2/buckets/"+encodeURIComponent(n)))),
+  get(endpoints.zones)
+ ]);
  const ownedZone=Array.isArray(zones)?zones.find(z=>z.name==="opentamin.com"&&z.account?.id===account):null;
  const routes=ownedZone?.id?await get("/zones/"+ownedZone.id+"/workers/routes"):[];
  const names=(rows,key="name")=>Array.isArray(rows)?rows.map(x=>x?.[key]).filter(x=>typeof x==="string"):[];
  const actual={
   workers:names(workers,"id"),
-  d1:names(d1),
-  r2:names(Array.isArray(r2)?r2:r2?.buckets),
+  d1:names(d1Pages.flatMap(rows=>Array.isArray(rows)?rows:[])),
+  r2:names(r2),
   routes:Array.isArray(routes)?routes:[],
   zone:ownedZone?"opentamin.com":null
  };
