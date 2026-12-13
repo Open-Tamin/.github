@@ -41,7 +41,7 @@ test("only read-only Cloudflare list operations can establish an owner resource 
   else throw Error("Unexpected inventory endpoint");
   return new Response(JSON.stringify({success:true,result}),{status:200,headers:{"content-type":"application/json"}});
  };
- const proof=await inspectCloudflare({CLOUDFLARE_API_TOKEN:"test-token",CLOUDFLARE_ACCOUNT_ID:account},mock);
+ const proof=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
  assert.equal(proof.ok,true);
  assert.equal(proof.accountVerified,true);
  assert.equal(calls.length,5);
@@ -49,10 +49,10 @@ test("only read-only Cloudflare list operations can establish an owner resource 
  assert.equal(JSON.stringify(proof).includes("test-token"),false);
 });
 test("missing or cross-account Cloudflare inventory is a constitutional denial",async()=>{
- await assert.rejects(()=>inspectCloudflare({CLOUDFLARE_ACCOUNT_ID:"wrong"}),/T=0 DENIED/);
+ await assert.rejects(()=>inspectCloudflare({account:"wrong"}),/T=0 DENIED/);
  const account="a".repeat(32);
  const mock=async()=>new Response(JSON.stringify({success:true,result:[]}),{status:200});
- const verdict=await inspectCloudflare({CLOUDFLARE_API_TOKEN:"test",CLOUDFLARE_ACCOUNT_ID:account},mock);
+ const verdict=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
  assert.equal(verdict.ok,false);
  assert.ok(verdict.missing.workers.length>0);
 });
