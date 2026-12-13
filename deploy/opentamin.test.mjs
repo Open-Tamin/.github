@@ -34,8 +34,8 @@ test("only read-only Cloudflare list operations can establish an owner resource 
   const path=new URL(url).pathname;
   let result;
   if(path.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
-  else if(path.endsWith("/d1/database"))result=[{name:"opentamin-web"},{name:"opentamin-monitor"}];
-  else if(path.endsWith("/r2/buckets"))result={buckets:[{name:"opentamin-backups"},{name:"opentamin-kish-media"}]};
+  else if(path.endsWith("/d1/database"))result=[{name:new URL(url).searchParams.get("name")}];
+  else if(path.includes("/r2/buckets/"))result={name:path.split("/").at(-1)};
   else if(path.endsWith("/zones"))result=[{id:"b".repeat(32),name:"opentamin.com",account:{id:account}}];
   else if(path.endsWith("/workers/routes"))result=CONFIG.protectedSurfaces.map(s=>({pattern:s.route,script:s.worker}));
   else throw Error("Unexpected inventory endpoint");
@@ -44,7 +44,10 @@ test("only read-only Cloudflare list operations can establish an owner resource 
  const proof=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
  assert.equal(proof.ok,true);
  assert.equal(proof.accountVerified,true);
- assert.equal(calls.length,5);
+ assert.equal(calls.length,7);
+ assert.ok(calls.some(c=>c.url.endsWith("/r2/buckets/opentamin-backups")));
+ assert.ok(calls.some(c=>c.url.endsWith("/r2/buckets/opentamin-kish-media")));
+ assert.ok(calls.every(c=>!c.url.endsWith("/r2/buckets")));
  assert.ok(calls.every(x=>x.method==="GET"));
  assert.equal(JSON.stringify(proof).includes("test-token"),false);
 });
