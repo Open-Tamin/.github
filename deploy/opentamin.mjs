@@ -31,7 +31,7 @@ export async function inspectLive(fetcher=fetch) {
 }
 // One declarative, stakeholder-bound protected-surface contract governs both
 // pre-effect admission and post-effect smoke. No route-specific status in code.
-export function protectedProblems(live,inventory={}) {
+export function protectedResponseProblems(live) {
   const reasons=[];
   for(const s of CONFIG.protectedSurfaces||[]){
     const entry=live?.protected?.[s.id]?.entry;
@@ -43,18 +43,25 @@ export function protectedProblems(live,inventory={}) {
       if(live?.protected?.[s.id]?.assets?.[a.id]?.status!==a.status)
         reasons.push("protected surface "+s.id+" asset "+a.id+" not denied as declared");
     }
-    if(inventory?.routeMatched?.[s.id]!==true)
-      reasons.push("protected surface "+s.id+" route/Worker ownership not verified");
   }
   return reasons;
+}
+export function protectedProblems(live,inventory={}) {
+ return [...protectedResponseProblems(live),...(CONFIG.protectedSurfaces||[]).filter(s=>inventory?.routeMatched?.[s.id]!==true).map(s=>"protected surface "+s.id+" route/Worker ownership not verified")];
+}
+export function publicProblems(live,{requireHealthy=false}={}){
+ const reasons=[];
+ if(live?.build?.status!==200||!HEX40.test(live.build.json?.commit||""))reasons.push("current production commit cannot be read and reconciled");
+ if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
+ if(requireHealthy&&(live?.health?.status!==200||live?.health?.json?.ok!==true))reasons.push("production monitor is not healthy");
+ return [...reasons,...protectedResponseProblems(live)];
 }
 // Estate predicates are independent of source identity and are shared by both admission stages.
 export function estateProblems({live,inventory}={}){
   const reasons=[];
   if(inventory?.ok!==true||inventory.accountVerified!==true)reasons.push("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned");
-  if(live?.build?.status!==200||!HEX40.test(live.build.json?.commit||""))reasons.push("current production commit cannot be read and reconciled");
-  if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
-  reasons.push(...protectedProblems(live,inventory));
+  reasons.push(...publicProblems(live));
+  for(const s of CONFIG.protectedSurfaces||[])if(inventory?.routeMatched?.[s.id]!==true)reasons.push("protected surface "+s.id+" route/Worker ownership not verified");
   return reasons;
 }
 export function rollbackProblems(live,rollback){

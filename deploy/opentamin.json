@@ -69,26 +69,27 @@
   ],
   "release_execution": {
     "state": "blocked",
-    "reason_code": "SEALED_BUILD_EXECUTOR_UNVERIFIED",
+    "reason_code": "NATIVE_RELEASE_AUTHORITY_UNVERIFIED",
     "source_authority": "installed-github-app",
     "source": "Open-Tamin/platform",
     "previous_deployer": "Open-Tamin/.github",
-    "required_next": "verified-existing-single-writer-canonical-kit-execution-and-all-drills",
+    "required_next": "verified-existing-native-release-authority-and-all-drills",
     "automatic_mutation": false,
     "native_kit_commit": "2c32fa2f63f09aec6aca8a236e0cd51a31c6d7d8",
     "staging_authority": "isolated-oidc-d1-r2"
   },
-  "audit_secret_names": [
-    "CLOUDFLARE_API_TOKEN",
-    "CLOUDFLARE_ACCOUNT_ID"
-  ],
   "runtime_secret_observation": {
-    "source_sha": "ebf2a0b846118ddd94b4467dc9c2e55fc9986c80",
+    "source_sha": "01fbc3be6d42e89497876b0f7784ec57bbbaa381",
     "bindings": [
       {
         "worker": "opentamin-web",
         "name": "KISH_VIDEO_PASSWORD"
       }
     ]
+  },
+  "audit": {
+    "ci": "public-readback",
+    "inventory": "owner-authenticated-cloudflare-api",
+    "release_authority": false
   }
 }
