@@ -145,3 +145,19 @@ test("attestor waits boundedly for exact readiness before one private payload up
  assert.match(job,/test "\$ready" = yes/);
  assert.doesNotMatch(job,/--location|--insecure/);
 });
+
+
+test("runtime empty POST stream is accepted, but nonempty, stalled or contradictory body is denied",async t=>{
+ const w=world(t,"release-build"),events=[],opt={...options,diagnostic:e=>events.push(e)};
+ const jwt=token(digest,{aud:artifactAudience(digest,"release-build")});
+ const headers={"x-run-id":"123","x-run-attempt":"1","x-artifact-sha256":digest,"x-artifact-kind":"release-build",authorization:"Bearer "+jwt};
+ const stream=chunks=>new ReadableStream({start(c){for(const chunk of chunks)c.enqueue(chunk);c.close();}});
+ const ready=(body,extra={})=>new Request("https://release-ingress.opentamin.com/v1/handoff/readiness",{method:"POST",headers:{...headers,...extra},body,duplex:"half"});
+ for(const req of [ready(stream([]),{"content-length":"0"}),ready(stream([])),ready(stream([new Uint8Array(0)]),{"content-length":"0"})]){
+  assert.equal((await stageHandoff(req,w.env,opt)).status,200);
+ }
+ for(const req of [ready(stream([new Uint8Array([1])]),{"content-length":"0"}),ready(stream([new Uint8Array([1])])),ready(stream([]),{"content-length":"1"}),ready(stream([new Uint8Array(0),new Uint8Array(0),new Uint8Array([1])])),ready(new ReadableStream({start(){}}),{"content-length":"0"})]){
+  assert.equal((await stageHandoff(req,w.env,opt)).status,403);assert.equal(events.at(-1).code,"readiness_body");
+ }
+ assert.equal(count(w,"handoff_receipts"),0);assert.equal(count(w,"handoff_staged"),0);assert.equal(w.puts(),0);
+});
