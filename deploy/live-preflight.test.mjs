@@ -109,3 +109,17 @@ test("mixed public revisions are observable without exposing arbitrary response 
  assert.ok(report.releaseBlockers.includes("WORKER_RELEASE_IDENTITY_UNVERIFIED"));
  assert.ok(!JSON.stringify(report).includes(secret));
 });
+
+test("healthy monitor cannot mask mixed release in public CI",async()=>{
+ const f=fixture();
+ const fetcher=(url,opts)=>{
+  if(url===CONFIG.monitorOrigin+"/api/build")return json({commit:"a".repeat(40)});
+  if(url===CONFIG.origin+"/api/health")return json({ok:true});
+  return f.fetcher(url,opts);
+ };
+ const report=await inspectEstate({env,fetcher,cloudflare:f.cloudflare});
+ assert.equal(report.publicOk,false);
+ assert.equal(report.estateOk,false);
+ assert.ok(report.publicReasons.includes("public Worker revisions are inconsistent or unavailable"));
+ assert.ok(report.reasons.includes("existing production rollback inventory is not reconciled"));
+});

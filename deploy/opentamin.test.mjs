@@ -71,7 +71,7 @@ test("estate protection independently denies exposed assets, missing form and ro
  assert.ok(estateProblems({live,inventory:undefined}).some(x=>x.includes("ownership")));
 });
 test("rollback needs complete exact version and matching live SHA",()=>{
- const live={build:{json:{commit:sha}}};
+ const live={build:{status:200,json:{commit:sha}},identity:{commits:Object.fromEntries(CONFIG.workers.map(w=>[w,sha]))}};
  const rollback={ok:true,workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
  assert.deepEqual(rollbackProblems(live,rollback),[]);
  rollback.workers[CONFIG.workers.at(-1)].commit="b".repeat(40);
@@ -90,4 +90,29 @@ test("post-release identity fails closed on stale or absent dependencies",async(
   await assert.rejects(()=>smoke(sha,fetcher),/all declared Workers/);
  }
  await assert.rejects(()=>smoke([sha],mocked),/immutable SHA/);
+});
+
+test("rollback reconciles each actual service without endorsing an old mixed baseline",async()=>{
+ const live=await inspectLive(mocked);
+ const rollback={ok:true,workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
+ for(const w of CONFIG.workers){
+  const row=rollback.workers[w];
+  for(const bad of ["b".repeat(40),[sha],null]){
+   row.commit=bad;
+   assert.ok(rollbackProblems(live,rollback).length);
+  }
+  row.commit=sha;
+  const saved=row.version;
+  row.version="-".repeat(36);
+  assert.ok(rollbackProblems(live,rollback).length);
+  row.version=saved;
+ }
+ const name="opentamin-mail-sender";
+ live.identity.commits[name]="b".repeat(40);
+ live.identity.unified=false;
+ assert.ok(rollbackProblems(live,rollback).length);
+ rollback.workers[name].commit=live.identity.commits[name];
+ assert.deepEqual(rollbackProblems(live,rollback),[]);
+ delete live.identity.commits[name];
+ assert.ok(rollbackProblems(live,rollback).length);
 });
