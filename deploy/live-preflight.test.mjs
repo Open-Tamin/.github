@@ -19,7 +19,8 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
    else if(p.endsWith("/zones"))result=missingZone?[]:[{id:"d".repeat(32),name:"opentamin.com",account:{id:account}}];
    else if(p.endsWith("/workers/routes"))result=CONFIG.protectedSurfaces.map(s=>({pattern:s.route,script:s.worker}));
    else if(p.endsWith("/settings"))result={bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]};
-   else if(p.endsWith("/deployments"))result={deployments:[{versions:[{version_id:version,percentage:100}]}]};
+   else if(p.endsWith("/deployments"))result={deployments:[{id:"fixture-deployment",versions:[{version_id:version,percentage:100}]}]};
+   else if(p.endsWith("/versions/"+version))result={id:version,annotations:{"workers/commit_sha":old},resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]}};
    else if(p.endsWith("/secrets")){
     if(unreadableWorker&&p.endsWith("/opentamin-monitor/secrets"))return json({},403);
     result=p.endsWith("/opentamin-web/secrets")?[...(!missingVideoBinding?[{name:"KISH_VIDEO_PASSWORD"}]:[]),{name:"UNRELATED_SECRET_NAME"}]:[];

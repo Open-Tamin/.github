@@ -11,7 +11,7 @@ async function readUrl(url,fetcher) {
   const body=await res.text();
   let json=null;
   try { json=JSON.parse(body); } catch {}
-  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"')};
+  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),hasWizard:CONFIG.smoke.find(c=>c.id==="tagged-project-intake")?.requiredIds.every(id=>body.includes('id="'+id+'"'))===true};
 }
 // The Web build response covers the two bound services. Monitor is independent.
 export function releaseIdentity(build,monitor){
@@ -96,14 +96,36 @@ export function rollbackProblems(live,rollback){
     });
   return valid?[]:["existing production rollback inventory is not reconciled"];
 }
-export async function smoke(sourceCommit,fetcher=fetch) {
+// Propagation is a distinct read-only gate. Only the exact recorded prior and
+// candidate commits are allowed during convergence; missing or unexpected identities
+// are a hard failure. No mutation, no health waiver, no automatic rollback here.
+export async function awaitReleaseIdentity(sourceCommit,priorCommits,fetcher=fetch,{clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ if(!HEX40.test(sourceCommit||"")||typeof sourceCommit!=="string"||!priorCommits||Object.keys(priorCommits).length!==CONFIG.workers.length||CONFIG.workers.some(w=>typeof priorCommits[w]!=="string"||!HEX40.test(priorCommits[w])))deny("convergence requires exact candidate and rollback identities");
+ const {max_ms,interval_ms,consecutive_observations}=CONFIG.release_execution.lifecycle.propagation;
+ const start=clock();let consecutive=0;
+ for(let i=0;i<=Math.ceil(max_ms/interval_ms);i++){
+  if(clock()-start>max_ms)break;
+  const [web,mon]=await Promise.all([readUrl(CONFIG.origin+"/api/build",fetcher),readUrl(CONFIG.monitorOrigin+"/api/build",fetcher)]);
+  const identity=releaseIdentity(web,mon);
+  for(const w of CONFIG.workers)if(![sourceCommit,priorCommits[w]].includes(identity.commits[w]))deny("unexpected runtime identity "+w);
+  consecutive=identity.unified&&identity.commits["opentamin-web"]===sourceCommit?consecutive+1:0;
+  if(consecutive>=consecutive_observations&&clock()-start<=max_ms)return {schema:"opentamin.runtime-convergence.v1",sourceCommit,identity,observations:consecutive,elapsedMs:clock()-start};
+  if(i<Math.ceil(max_ms/interval_ms)&&clock()-start<max_ms)await sleep(interval_ms);
+ }
+ deny("runtime convergence deadline exceeded");
+}
+export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep}={}) {
   if(typeof sourceCommit!=="string"||!HEX40.test(sourceCommit))deny("smoke must name immutable SHA");
+  const convergence=priorCommits?await awaitReleaseIdentity(sourceCommit,priorCommits,fetcher,{clock,sleep}):null;
   const responses={};
   let identity;
   for(const c of CONFIG.smoke){
     const r=await readUrl(CONFIG.origin+c.path,fetcher);
     responses[c.id]={path:c.path,status:r.status,contentType:r.contentType};
     if(r.status!==c.status)deny("smoke "+c.id+" expected "+c.status+" got "+r.status);
+    if(c.contentType&&!String(r.contentType||"").includes(c.contentType))deny("smoke "+c.id+" MIME mismatch");
+    if(c.id==="tagged-project-intake"&&!r.hasWizard)deny("smoke project wizard controls missing");
+    if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>i.src==="/favicon.svg")))deny("smoke manifest content mismatch");
     if(c.id==="build"){
       identity=releaseIdentity(r,await readUrl(CONFIG.monitorOrigin+"/api/build",fetcher));
       if(!identity.unified||identity.commits["opentamin-web"]!==sourceCommit)
@@ -125,5 +147,5 @@ export async function smoke(sourceCommit,fetcher=fetch) {
     }
   }
   if(!identity?.unified)deny("missing build receipt");
-  return {schema:"opentamin.smoke.v1",sourceCommit,identity,at:new Date().toISOString(),responses};
+  return {schema:"opentamin.smoke.v1",sourceCommit,identity,convergence,at:new Date().toISOString(),responses};
 }

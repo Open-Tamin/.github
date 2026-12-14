@@ -9,7 +9,8 @@ function reader(connection){
  return {account,get:async(path)=>{
   const base="/accounts/"+account;
   const allowed=new Set([base+"/workers/scripts",...expected.d1.map(n=>base+"/d1/database?name="+encodeURIComponent(n)),...expected.r2.map(n=>base+"/r2/buckets/"+encodeURIComponent(n)),...CONFIG.workers.flatMap(n=>["settings","deployments","secrets"].map(k=>base+"/workers/scripts/"+encodeURIComponent(n)+"/"+k)),"/zones?name=opentamin.com&account.id="+account]);
-  const scoped=allowed.has(path)||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
+  const scopedVersion=CONFIG.workers.some(n=>path.startsWith(base+"/workers/scripts/"+encodeURIComponent(n)+"/versions/")&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(path.split("/").at(-1)));
+  const scoped=allowed.has(path)||scopedVersion||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
   if(!scoped)throw Error("T=0 DENIED: Cloudflare read outside declared boundary");
   const data=await connection.get(path);
   if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request");
@@ -72,10 +73,17 @@ export async function inspectRollback(connection){
  const {account,get}=reader(connection);
  const workers=Object.fromEntries(await Promise.all(CONFIG.workers.map(async name=>{
    const base="/workers/scripts/"+encodeURIComponent(name);
-   const [s,d]=await Promise.all([get("/accounts/"+account+base+"/settings"),get("/accounts/"+account+base+"/deployments")]);
-   const commit=s?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
+   const endpoint="/accounts/"+account+base;
+   const d=await get(endpoint+"/deployments");
    const versions=d?.deployments?.[0]?.versions;
    const version=versions?.length===1&&versions[0].percentage===100?versions[0].version_id:null;
+   if(!validDeployment({commit:"0".repeat(40),version}))return [name,{commit:null,version:null}];
+   const v=await get(endpoint+"/versions/"+version);
+   const commit=v?.resources?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
+   if(v?.id!==version||v?.annotations?.["workers/commit_sha"]!==commit)return [name,{commit:null,version}];
+   const after=await get(endpoint+"/deployments");
+   const active=after?.deployments?.[0]?.versions;
+   if(after?.deployments?.[0]?.id!==d?.deployments?.[0]?.id||active?.length!==1||active[0].percentage!==100||active[0].version_id!==version)return [name,{commit:null,version}];
    return [name,{commit,version}];
  })));
  return {ok:CONFIG.workers.every(name=>validDeployment(workers[name])),workers};

@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {smoke,CONFIG,inspectLive,estateProblems,rollbackProblems} from "./opentamin.mjs";
-import {inspectCloudflare} from "./inventory.mjs";
+import {smoke,awaitReleaseIdentity,CONFIG,inspectLive,estateProblems,rollbackProblems} from "./opentamin.mjs";
+import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
 const sha="a".repeat(40);
 function mocked(url){
  const path=new URL(url).pathname;
@@ -10,13 +10,15 @@ function mocked(url){
  if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
  if(path==="/")return new Response("Landing",{status:200});
+ if(path==="/site.webmanifest")return new Response(JSON.stringify({name:"OpenTamin",display:"browser",icons:[{src:"/favicon.svg"}]}),{headers:{"content-type":"application/manifest+json"}});
+ if(path==="/project-intake/")return new Response(CONFIG.smoke.find(c=>c.id==="tagged-project-intake").requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":"text/html"}});
  if(path.startsWith("/fonts/"))return new Response("font",{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
 }
-test("post-production smoke binds all seven routes to exact tested SHA",async()=>{
+test("post-production smoke binds all declared routes to exact tested SHA",async()=>{
  const doc=await smoke(sha,mocked);
  assert.equal(doc.identity.unified,true);
- assert.equal(Object.keys(doc.responses).length,7);
+ assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2);
  assert.equal(doc.responses["kish-unauth"].status,200);
 });
 test("smoke denies an unverifiable build",async()=>{
@@ -115,4 +117,28 @@ test("rollback reconciles each actual service without endorsing an old mixed bas
  assert.deepEqual(rollbackProblems(live,rollback),[]);
  delete live.identity.commits[name];
  assert.ok(rollbackProblems(live,rollback).length);
+});
+
+test("bounded convergence observes old, mixed and stable candidate revisions without treating activation as health",async()=>{
+ const prior=Object.fromEntries(CONFIG.workers.map(w=>[w,"b".repeat(40)]));let ms=0;
+ const fetcher=async url=>{const data=await mocked(url).json();if(ms<5000)data.commit=prior["opentamin-web"];if(ms<10000)data.services.delivery.commit=prior["opentamin-mail-sender"];return Response.json(data);};
+ const result=await awaitReleaseIdentity(sha,prior,fetcher,{clock:()=>ms,sleep:async n=>{ms+=n;}});
+ assert.equal(result.identity.unified,true);assert.equal(result.elapsedMs,15000);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:"c".repeat(40)}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/unexpected runtime identity/);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:prior["opentamin-web"],services:{messages:{commit:prior["opentamin-web"]},delivery:{commit:prior["opentamin-web"]}}}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/deadline exceeded/);
+});
+test("rollback inventory uses the exact deployed version, not latest settings, and detects concurrent drift",async()=>{
+ const account="a".repeat(32),version="12345678-1234-1234-1234-123456789012";let reads={};
+ const get=async path=>{const worker=CONFIG.workers.find(w=>path.includes("/scripts/"+w+"/"));let result;
+  if(path.endsWith("/deployments")){reads[worker]=(reads[worker]??0)+1;result={deployments:[{id:"fixed",versions:[{version_id:version,percentage:100}]}]};}
+  else if(path.endsWith("/versions/"+version))result={id:version,annotations:{"workers/commit_sha":sha},resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:sha}]}};
+  else throw Error("unexpected or latest settings read");
+  return {success:true,result};
+ };
+ assert.equal((await inspectRollback({account,get})).ok,true);
+ reads={};const drift=async path=>{const r=await get(path),w=CONFIG.workers.find(w=>path.includes("/scripts/"+w+"/"));if(path.endsWith("/deployments")&&reads[w]>1)r.result.deployments[0].id="changed";return r;};
+ assert.equal((await inspectRollback({account,get:drift})).ok,false);
+});
+test("smoke fails for bad manifest MIME and missing mobile wizard",async()=>{
+ for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url)),/MIME mismatch/);
 });
