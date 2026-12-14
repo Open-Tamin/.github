@@ -21,6 +21,25 @@
       "status": 200
     },
     {
+      "id": "manifest",
+      "path": "/site.webmanifest",
+      "status": 200,
+      "contentType": "application/manifest+json"
+    },
+    {
+      "id": "tagged-project-intake",
+      "path": "/project-intake/?utm_source=chatgpt.com",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredIds": [
+        "project-steps",
+        "project-progress",
+        "project-draft-file",
+        "project-draft-save",
+        "project-discover"
+      ]
+    },
+    {
       "id": "build",
       "path": "/api/build",
       "status": 200
@@ -77,7 +96,31 @@
     "required_next": "verified-existing-native-release-authority-and-all-drills",
     "automatic_mutation": false,
     "native_kit_commit": "2c32fa2f63f09aec6aca8a236e0cd51a31c6d7d8",
-    "staging_authority": "isolated-oidc-d1-r2"
+    "staging_authority": "isolated-oidc-d1-r2",
+    "lifecycle": {
+      "schema": "opentamin.release-lifecycle.v1",
+      "sequence": [
+        "exact-source-admission",
+        "sealed-build",
+        "immutable-private-stage",
+        "protected-writer-authority",
+        "backup-and-rollback-proof",
+        "migration-proof",
+        "prepared-versions",
+        "coordinated-activation",
+        "runtime-convergence",
+        "live-smoke",
+        "recovery-and-alert-drills",
+        "acceptance"
+      ],
+      "propagation": {
+        "max_ms": 120000,
+        "interval_ms": 5000,
+        "consecutive_observations": 2
+      },
+      "stage_receipt_is_authority": false,
+      "control_plane_activation_is_acceptance": false
+    }
   },
   "runtime_secret_observation": {
     "source_sha": "01fbc3be6d42e89497876b0f7784ec57bbbaa381",
