@@ -19,7 +19,7 @@ function reader(connection){
 }
 export {reader as ownerCloudflareReader};
 const expected={
-  workers:[...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)],
+  workers:[...new Set([...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)])],
   d1:["opentamin-web","opentamin-monitor"],
   r2:["opentamin-backups","opentamin-kish-media"]
 };

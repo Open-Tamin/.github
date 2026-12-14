@@ -27,7 +27,7 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
    }else throw Error("unexpected cloud route");
    return json({success:true,result});
   }
-  if(p==="/api/build")return json({commit:old,services:{messages:{commit:old},delivery:{commit:old}},private_untrusted:secret});
+  if(p==="/api/build")return json({commit:old,services:{messages:{commit:old},delivery:{commit:old},"kish-review":{commit:old}},private_untrusted:secret});
   if(p==="/api/health"){if(healthUnavailable)throw Error("network unavailable");return json({ok:false},503);}
   if(p==="/kish/")return new Response('<input name="password">',{headers:{"content-type":"text/html"}});
   if(p==="/kish/assets/client.js")return new Response("",{status:exposed?200:403});

@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           npm test
           npm run qa:visual
-      - name: Compile all four Workers offline from the tested tree
+      - name: Compile every canonical release Worker offline from the tested tree
         if: inputs.artifact_kind == 'release-build'
         env:
           SEAL_SHA256: ${{ steps.seal.outputs.sha256 }}
@@ -88,11 +88,29 @@ jobs:
           if(problems.length)throw Error(problems.join("; "));
           NODE
           mkdir -p "$RUNNER_TEMP/candidate/bundles"
-          for spec in 'opentamin-mail-sender:workers/mail-sender/wrangler.toml' 'opentamin-comms-engine:workers/comms-engine/wrangler.toml' 'opentamin-monitor:workers/monitor/wrangler.toml' 'opentamin-web:wrangler.toml'; do
+          python3 - <<'PY' > "$RUNNER_TEMP/release-workers.txt"
+          import json, pathlib, re, tomllib
+          release=json.loads(pathlib.Path("release.json").read_text())
+          surfaces=json.loads(pathlib.Path("surfaces.json").read_text())
+          declared={n for s in surfaces["surfaces"] for n in s.get("deploy",{}).get("workers",[])}
+          seen=set()
+          for w in release["workers"]:
+              p=w["wrangler"]
+              if not re.fullmatch(r"(?:workers/[a-z0-9-]+/)?wrangler\.toml",p): raise ValueError("worker config path")
+              path=pathlib.Path(p)
+              if path.resolve()!=path.absolute(): raise ValueError("worker config symlink")
+              cfg=tomllib.loads(path.read_text())
+              n=cfg["name"]
+              if not re.fullmatch(r"opentamin-[a-z0-9-]+",n) or n in seen: raise ValueError("worker identity")
+              seen.add(n)
+              print(n+":"+p)
+          if seen!=declared: raise ValueError("release/surface worker inventory drift")
+          PY
+          while IFS= read -r spec; do
             name="${spec%%:*}"
             config="${spec#*:}"
             npx --no-install wrangler deploy --dry-run --outdir "$RUNNER_TEMP/candidate/bundles/$name" -c "$config" --var "BUILD_COMMIT:$GITHUB_SHA"
-          done
+          done < "$RUNNER_TEMP/release-workers.txt"
       - name: Package sealed assets, compiled modules, declared configuration and migrations
         if: inputs.artifact_kind == 'release-build'
         env:
@@ -107,7 +125,18 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, shutil, json, hashlib, subprocess, tarfile
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"candidate"
-          paths=["site",".release/seal.json","release.json","wrangler.toml","package-lock.json","workers/mail-sender/wrangler.toml","workers/comms-engine/wrangler.toml","workers/monitor/wrangler.toml","migrations","workers/monitor/migrations"]
+          import tomllib
+          workers=[line.strip().split(":",1) for line in (pathlib.Path(os.environ["RUNNER_TEMP"])/"release-workers.txt").read_text().splitlines()]
+          paths=["site",".release/seal.json","release.json","surfaces.json","package-lock.json"]
+          for name,config in workers:
+              paths.append(config)
+              cfg=tomllib.loads(pathlib.Path(config).read_text())
+              if cfg["name"]!=name: raise ValueError("configuration drift")
+              for db in cfg.get("d1_databases",[]):
+                  if "migrations_dir" not in db: continue
+                  p=(pathlib.Path(config).parent/db["migrations_dir"]).resolve().relative_to(pathlib.Path.cwd().resolve()).as_posix()
+                  paths.append(p)
+          paths=list(dict.fromkeys(paths))
           def safe_tree(p):
               if p.is_symlink(): raise ValueError("symlink forbidden")
               if p.is_dir():
@@ -129,7 +158,7 @@ jobs:
                   b=p.read_bytes(); total+=len(b)
                   files[p.relative_to(root).as_posix()]={"bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()}
           if total>100*1024*1024 or len(files)>20000: raise ValueError("capsule bounds")
-          for name in ("opentamin-mail-sender","opentamin-comms-engine","opentamin-monitor","opentamin-web"):
+          for name,config in workers:
               if not any(k.startswith("bundles/"+name+"/") and k.endswith((".js",".mjs")) for k in files): raise ValueError("missing compiled worker")
           manifest={"schema":"opentamin.release-build.v1","source_sha":os.environ["GITHUB_SHA"],"source_tree":subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip(),"seal_sha256":os.environ["SEAL_SHA256"],"files":files,"deployment_allowed":False}
           (root/"release-build.json").write_text(json.dumps(manifest,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")

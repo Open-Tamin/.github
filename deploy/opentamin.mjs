@@ -11,7 +11,7 @@ async function readUrl(url,fetcher) {
   const body=await res.text();
   let json=null;
   try { json=JSON.parse(body); } catch {}
-  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),hasWizard:CONFIG.smoke.find(c=>c.id==="tagged-project-intake")?.requiredIds.every(id=>body.includes('id="'+id+'"'))===true};
+  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),missingMarkers:CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===new URL(url).pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href)])};
 }
 // The Web build response covers the two bound services. Monitor is independent.
 export function releaseIdentity(build,monitor){
@@ -21,6 +21,7 @@ export function releaseIdentity(build,monitor){
     "opentamin-web":valid(web?.commit),
     "opentamin-comms-engine":valid(web?.services?.messages?.commit),
     "opentamin-mail-sender":valid(web?.services?.delivery?.commit),
+    "opentamin-kish-review":valid(web?.services?.["kish-review"]?.commit),
     "opentamin-monitor":monitor?.status===200?valid(monitor.json?.commit):null
   };
   const target=commits["opentamin-web"];
@@ -124,7 +125,8 @@ export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep
     responses[c.id]={path:c.path,status:r.status,contentType:r.contentType};
     if(r.status!==c.status)deny("smoke "+c.id+" expected "+c.status+" got "+r.status);
     if(c.contentType&&!String(r.contentType||"").includes(c.contentType))deny("smoke "+c.id+" MIME mismatch");
-    if(c.id==="tagged-project-intake"&&!r.hasWizard)deny("smoke project wizard controls missing");
+    if(r.missingMarkers.length)deny("smoke "+c.id+" missing declared controls or links: "+r.missingMarkers.join(", "));
+    if(Object.entries(c.requiredJson||{}).some(([k,v])=>!r.json||!Object.hasOwn(r.json,k)||r.json[k]!==v))deny("smoke "+c.id+" JSON boundary mismatch");
     if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>i.src==="/favicon.svg")))deny("smoke manifest content mismatch");
     if(c.id==="build"){
       identity=releaseIdentity(r,await readUrl(CONFIG.monitorOrigin+"/api/build",fetcher));

@@ -12,13 +12,25 @@
     "opentamin-mail-sender",
     "opentamin-comms-engine",
     "opentamin-monitor",
+    "opentamin-kish-review",
     "opentamin-web"
   ],
   "smoke": [
     {
       "id": "root",
       "path": "/",
-      "status": 200
+      "status": 200,
+      "contentType": "text/html",
+      "requiredLinks": [
+        "/participate/",
+        "/project-intake/",
+        "/portfolio/",
+        "/workspace/",
+        "/documentless/",
+        "/api/finance/catalogue",
+        "/api/finance/sandbox/project",
+        "/api/finance/sandbox/invoice"
+      ]
     },
     {
       "id": "manifest",
@@ -38,6 +50,74 @@
         "project-draft-save",
         "project-discover"
       ]
+    },
+    {
+      "id": "participation",
+      "path": "/participate/",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredIds": [
+        "goals",
+        "party-type",
+        "path-result"
+      ]
+    },
+    {
+      "id": "portfolio",
+      "path": "/portfolio/",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredIds": [
+        "portfolio-map",
+        "portfolio-search",
+        "portfolio-stage-legend",
+        "portfolio-card",
+        "portfolio-list",
+        "zoom-in",
+        "zoom-out"
+      ]
+    },
+    {
+      "id": "documentless",
+      "path": "/documentless/",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredIds": [
+        "invoice-file",
+        "parse-invoices"
+      ]
+    },
+    {
+      "id": "finance-catalogue",
+      "path": "/api/finance/catalogue",
+      "status": 200,
+      "contentType": "application/json",
+      "requiredJson": {
+        "schema": "opentamin.public-finance-catalogue.v1",
+        "external_effects_allowed": false
+      }
+    },
+    {
+      "id": "finance-project",
+      "path": "/api/finance/sandbox/project",
+      "status": 200,
+      "contentType": "application/json",
+      "requiredJson": {
+        "schema": "opentamin.public-project-sandbox.v1",
+        "external_effects_allowed": false,
+        "actual_financing": null
+      }
+    },
+    {
+      "id": "finance-invoice",
+      "path": "/api/finance/sandbox/invoice",
+      "status": 200,
+      "contentType": "application/json",
+      "requiredJson": {
+        "schema": "opentamin.public-invoice-sandbox.v1",
+        "external_effects_allowed": false,
+        "actual_provider_decision": null
+      }
     },
     {
       "id": "build",
@@ -64,6 +144,7 @@
     "workers/mail-sender/wrangler.toml",
     "workers/comms-engine/wrangler.toml",
     "workers/monitor/wrangler.toml",
+    "workers/kish-review/wrangler.toml",
     "wrangler.toml"
   ],
   "protectedSurfaces": [
