@@ -6,6 +6,7 @@
   "project": "opentamin",
   "environment": "production-opentamin",
   "origin": "https://opentamin.com",
+  "monitorOrigin": "https://opentamin-monitor.tcommerce.workers.dev",
   "contract": "release.json",
   "workers": [
     "opentamin-mail-sender",

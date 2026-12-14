@@ -55,6 +55,10 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,no
  }
  if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true,missing:inventory.value.missing,routeMatched:inventory.value.routeMatched};
  if(rollback.status==="read")report.checks.rollback={status:"read",ok:rollback.value.ok===true};
+ // Detect drift independently of availability. A mixed prior deployment
+ // must remain recoverable by a complete, verified release.
+ report.checks.identity=live.value?.identity??{unified:false,commits:{}};
+ if(!report.checks.identity.unified)report.releaseBlockers.push("WORKER_RELEASE_IDENTITY_UNVERIFIED");
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
  if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
  report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
@@ -66,7 +70,7 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,no
  report.publicReasons=publicProblems(live.value,{requireHealthy:true});
  report.publicOk=report.publicReasons.length===0;
  report.reasons=[...new Set(report.reasons)];
- report.estateOk=report.reasons.length===0;
+ report.estateOk=report.reasons.length===0&&report.checks.identity.unified;
  return report;
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){

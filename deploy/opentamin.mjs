@@ -13,11 +13,27 @@ async function readUrl(url,fetcher) {
   try { json=JSON.parse(body); } catch {}
   return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"')};
 }
+// The Web build response covers the two bound services. Monitor is independent.
+export function releaseIdentity(build,monitor){
+  const valid=v=>typeof v==="string"&&HEX40.test(v)?v:null;
+  const web=build?.status===200?build.json:null;
+  const commits={
+    "opentamin-web":valid(web?.commit),
+    "opentamin-comms-engine":valid(web?.services?.messages?.commit),
+    "opentamin-mail-sender":valid(web?.services?.delivery?.commit),
+    "opentamin-monitor":monitor?.status===200?valid(monitor.json?.commit):null
+  };
+  const target=commits["opentamin-web"];
+  const unified=target!==null&&CONFIG.workers.length===Object.keys(commits).length&&
+    new Set(CONFIG.workers).size===CONFIG.workers.length&&CONFIG.workers.every(w=>commits[w]===target);
+  return {commits,unified};
+}
 export async function inspectLive(fetcher=fetch) {
   const origin=CONFIG.origin;
-  const observe=async path=>{try{return await readUrl(origin+path,fetcher);}catch{return {status:null,json:null,contentType:null,length:0,hasPasswordInput:false};}};
-  const [build,health,entries]=await Promise.all([
+  const observe=async (path,base=origin)=>{try{return await readUrl(base+path,fetcher);}catch{return {status:null,json:null,contentType:null,length:0,hasPasswordInput:false};}};
+  const [build,monitor,health,entries]=await Promise.all([
     observe("/api/build"),
+    observe("/api/build",CONFIG.monitorOrigin),
     observe("/api/health"),
     Promise.all((CONFIG.protectedSurfaces||[]).map(async s=>{
       const [entry,assets]=await Promise.all([
@@ -27,7 +43,7 @@ export async function inspectLive(fetcher=fetch) {
       return [s.id,{entry,assets:Object.fromEntries(assets)}];
     }))
   ]);
-  return {build,health,protected:Object.fromEntries(entries)};
+  return {build,identity:releaseIdentity(build,monitor),health,protected:Object.fromEntries(entries)};
 }
 // One declarative, stakeholder-bound protected-surface contract governs both
 // pre-effect admission and post-effect smoke. No route-specific status in code.
@@ -70,14 +86,18 @@ export function rollbackProblems(live,rollback){
     ? ["existing production rollback inventory is not reconciled"] : [];
 }
 export async function smoke(sourceCommit,fetcher=fetch) {
-  if(!HEX40.test(sourceCommit||""))deny("smoke must name immutable SHA");
+  if(typeof sourceCommit!=="string"||!HEX40.test(sourceCommit))deny("smoke must name immutable SHA");
   const responses={};
+  let identity;
   for(const c of CONFIG.smoke){
     const r=await readUrl(CONFIG.origin+c.path,fetcher);
     responses[c.id]={path:c.path,status:r.status,contentType:r.contentType};
     if(r.status!==c.status)deny("smoke "+c.id+" expected "+c.status+" got "+r.status);
-    if(c.id==="build" && r.json?.commit!==sourceCommit)
-      deny("deployed commit does not equal tested source HEAD");
+    if(c.id==="build"){
+      identity=releaseIdentity(r,await readUrl(CONFIG.monitorOrigin+"/api/build",fetcher));
+      if(!identity.unified||identity.commits["opentamin-web"]!==sourceCommit)
+        deny("all declared Workers must serve the tested source HEAD");
+    }
     if(c.id==="health" && r.json?.ok!==true)
       deny("health response is not monitor-verified");
   }
@@ -93,5 +113,6 @@ export async function smoke(sourceCommit,fetcher=fetch) {
       if(r.status!==asset.status)deny("protected surface "+s.id+" confidential asset is exposed");
     }
   }
-  return {schema:"opentamin.smoke.v1",sourceCommit,at:new Date().toISOString(),responses};
+  if(!identity?.unified)deny("missing build receipt");
+  return {schema:"opentamin.smoke.v1",sourceCommit,identity,at:new Date().toISOString(),responses};
 }

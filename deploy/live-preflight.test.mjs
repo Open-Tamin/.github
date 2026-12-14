@@ -26,7 +26,7 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
    }else throw Error("unexpected cloud route");
    return json({success:true,result});
   }
-  if(p==="/api/build")return json({commit:old,private_untrusted:secret});
+  if(p==="/api/build")return json({commit:old,services:{messages:{commit:old},delivery:{commit:old}},private_untrusted:secret});
   if(p==="/api/health"){if(healthUnavailable)throw Error("network unavailable");return json({ok:false},503);}
   if(p==="/kish/")return new Response('<input name="password">',{headers:{"content-type":"text/html"}});
   if(p==="/kish/assets/client.js")return new Response("",{status:exposed?200:403});
@@ -59,7 +59,7 @@ test("public CI has no private capability requirement and reports independent ex
  assert.ok(report.reasons.includes("Worker secret inventory unavailable opentamin-web"));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
  assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
- assert.ok(calls.every(c=>c.url.startsWith(CONFIG.origin)));
+ assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||c.url===CONFIG.monitorOrigin+"/api/build")));
 });
 test("existing runtime binding is observed without protected secret material; no production authority",async()=>{
  const {fetcher,cloudflare}=fixture({unreadableWorker:true});
@@ -98,5 +98,14 @@ test("healthy public audit does not manufacture private estate proof or release 
  const f=fixture();
  const report=await inspectEstate({env,fetcher:async(url,opts)=>new URL(url).pathname==="/api/health"?json({ok:true}):f.fetcher(url,opts)});
  assert.equal(report.publicOk,true);assert.equal(report.estateOk,false);assert.equal(report.releaseAllowed,false);
- assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>c.url.startsWith(CONFIG.origin)));
+ assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>(new URL(c.url).origin===CONFIG.origin||c.url===CONFIG.monitorOrigin+"/api/build")));
+});
+
+test("mixed public revisions are observable without exposing arbitrary response data",async()=>{
+ const f=fixture();
+ const report=await inspectEstate({env,fetcher:(url,opts)=>url===CONFIG.monitorOrigin+"/api/build"?json({commit:secret}):f.fetcher(url,opts)});
+ assert.equal(report.estateOk,false);
+ assert.equal(report.checks.identity.unified,false);
+ assert.ok(report.releaseBlockers.includes("WORKER_RELEASE_IDENTITY_UNVERIFIED"));
+ assert.ok(!JSON.stringify(report).includes(secret));
 });

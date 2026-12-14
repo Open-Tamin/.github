@@ -5,7 +5,7 @@ import {inspectCloudflare} from "./inventory.mjs";
 const sha="a".repeat(40);
 function mocked(url){
  const path=new URL(url).pathname;
- if(path==="/api/build")return new Response(JSON.stringify({commit:sha}),{status:200,headers:{"content-type":"application/json"}});
+ if(path==="/api/build")return new Response(JSON.stringify({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha}}}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/api/health")return new Response(JSON.stringify({ok:true}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
@@ -15,6 +15,7 @@ function mocked(url){
 }
 test("post-production smoke binds all seven routes to exact tested SHA",async()=>{
  const doc=await smoke(sha,mocked);
+ assert.equal(doc.identity.unified,true);
  assert.equal(Object.keys(doc.responses).length,7);
  assert.equal(doc.responses["kish-unauth"].status,200);
 });
@@ -75,4 +76,18 @@ test("rollback needs complete exact version and matching live SHA",()=>{
  assert.deepEqual(rollbackProblems(live,rollback),[]);
  rollback.workers[CONFIG.workers.at(-1)].commit="b".repeat(40);
  assert.ok(rollbackProblems(live,rollback).length);
+});
+
+test("post-release identity fails closed on stale or absent dependencies",async()=>{
+ for(const role of ["messages","delivery","monitor"])for(const commit of [undefined,"f".repeat(40),[sha]]){
+  const fetcher=async url=>{
+   if(!url.endsWith("/api/build"))return mocked(url);
+   const data=await mocked(url).json();
+   if(role==="monitor"&&url.startsWith(CONFIG.monitorOrigin))data.commit=commit;
+   if(role!=="monitor")data.services[role].commit=commit;
+   return Response.json(data);
+  };
+  await assert.rejects(()=>smoke(sha,fetcher),/all declared Workers/);
+ }
+ await assert.rejects(()=>smoke([sha],mocked),/immutable SHA/);
 });
