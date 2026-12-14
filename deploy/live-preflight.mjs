@@ -70,7 +70,8 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,no
  report.publicReasons=publicProblems(live.value,{requireHealthy:true});
  report.publicOk=report.publicReasons.length===0;
  report.reasons=[...new Set(report.reasons)];
- report.estateOk=report.reasons.length===0&&report.checks.identity.unified;
+ if(!report.checks.identity.unified)report.reasons.push("Worker revisions are inconsistent or unavailable");
+ report.estateOk=report.reasons.length===0;
  return report;
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){

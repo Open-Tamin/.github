@@ -1,7 +1,6 @@
 // Read-only Cloudflare inventory: no write method, token never logged, errors fail closed.
 // Binds OpenTamin's exact Worker/D1/R2/zone before any production side effect.
-import { readFileSync } from "node:fs";
-const CONFIG=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
+import {CONFIG,validDeployment} from "./opentamin.mjs";
 const ID=/^[a-fA-F0-9]{32}$/;
 // Authentication is held by the existing owner-side Cloudflare API client, never by CI.
 function reader(connection){
@@ -79,5 +78,5 @@ export async function inspectRollback(connection){
    const version=versions?.length===1&&versions[0].percentage===100?versions[0].version_id:null;
    return [name,{commit,version}];
  })));
- return {ok:Object.values(workers).every(w=>/^[a-f0-9]{40}$/.test(w.commit||"")&&/^[a-f0-9-]{36}$/.test(w.version||"")),workers};
+ return {ok:CONFIG.workers.every(name=>validDeployment(workers[name])),workers};
 }

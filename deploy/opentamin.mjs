@@ -69,6 +69,7 @@ export function publicProblems(live,{requireHealthy=false}={}){
  const reasons=[];
  if(live?.build?.status!==200||!HEX40.test(live.build.json?.commit||""))reasons.push("current production commit cannot be read and reconciled");
  if(![200,503].includes(live?.health?.status)||typeof live?.health?.json?.ok!=="boolean")reasons.push("existing monitor health is not readable; unknown scope cannot be adopted");
+ if(requireHealthy&&live?.identity?.unified!==true)reasons.push("public Worker revisions are inconsistent or unavailable");
  if(requireHealthy&&(live?.health?.status!==200||live?.health?.json?.ok!==true))reasons.push("production monitor is not healthy");
  return [...reasons,...protectedResponseProblems(live)];
 }
@@ -80,10 +81,20 @@ export function estateProblems({live,inventory}={}){
   for(const s of CONFIG.protectedSurfaces||[])if(inventory?.routeMatched?.[s.id]!==true)reasons.push("protected surface "+s.id+" route/Worker ownership not verified");
   return reasons;
 }
+// A mixed baseline may be inventoried for recovery, never accepted as a release.
+export function validDeployment(row){
+  return typeof row?.commit==="string"&&HEX40.test(row.commit)&&
+    typeof row.version==="string"&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(row.version);
+}
 export function rollbackProblems(live,rollback){
-  return !rollback?.ok||rollback?.workers?.[CONFIG.workers.at(-1)]?.commit!==live?.build?.json?.commit||
-       !CONFIG.workers.every(w=>HEX40.test(rollback?.workers?.[w]?.commit||"")&&/^[a-f0-9-]{36}$/.test(rollback?.workers?.[w]?.version||""))
-    ? ["existing production rollback inventory is not reconciled"] : [];
+  const observed=live?.identity?.commits;
+  const valid=rollback?.ok===true&&live?.build?.status===200&&
+    observed?.["opentamin-web"]===live?.build?.json?.commit&&
+    CONFIG.workers.every(name=>{
+      const row=rollback.workers?.[name];
+      return validDeployment(row)&&row.commit===observed?.[name];
+    });
+  return valid?[]:["existing production rollback inventory is not reconciled"];
 }
 export async function smoke(sourceCommit,fetcher=fetch) {
   if(typeof sourceCommit!=="string"||!HEX40.test(sourceCommit))deny("smoke must name immutable SHA");
