@@ -5,13 +5,16 @@ import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
 const sha="a".repeat(40);
 function mocked(url){
  const path=new URL(url).pathname;
- if(path==="/api/build")return new Response(JSON.stringify({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha}}}),{status:200,headers:{"content-type":"application/json"}});
+ if(path==="/api/build")return new Response(JSON.stringify({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}}}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/api/health")return new Response(JSON.stringify({ok:true}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
- if(path==="/")return new Response("Landing",{status:200});
+ if(path==="/")return new Response(CONFIG.smoke.find(c=>c.id==="root").requiredLinks.map(h=>'<a href="'+h+'">entry</a>').join(""),{headers:{"content-type":"text/html"}});
  if(path==="/site.webmanifest")return new Response(JSON.stringify({name:"OpenTamin",display:"browser",icons:[{src:"/favicon.svg"}]}),{headers:{"content-type":"application/manifest+json"}});
  if(path==="/project-intake/")return new Response(CONFIG.smoke.find(c=>c.id==="tagged-project-intake").requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":"text/html"}});
+ const contract=CONFIG.smoke.find(c=>new URL(c.path,CONFIG.origin).pathname===path);
+ if(contract?.requiredIds)return new Response(contract.requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":contract.contentType}});
+ if(contract?.requiredJson)return Response.json(contract.requiredJson);
  if(path.startsWith("/fonts/"))return new Response("font",{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
 }
@@ -81,7 +84,7 @@ test("rollback needs complete exact version and matching live SHA",()=>{
 });
 
 test("post-release identity fails closed on stale or absent dependencies",async()=>{
- for(const role of ["messages","delivery","monitor"])for(const commit of [undefined,"f".repeat(40),[sha]]){
+ for(const role of ["messages","delivery","monitor","kish-review"])for(const commit of [undefined,"f".repeat(40),[sha]]){
   const fetcher=async url=>{
    if(!url.endsWith("/api/build"))return mocked(url);
    const data=await mocked(url).json();
@@ -125,7 +128,7 @@ test("bounded convergence observes old, mixed and stable candidate revisions wit
  const result=await awaitReleaseIdentity(sha,prior,fetcher,{clock:()=>ms,sleep:async n=>{ms+=n;}});
  assert.equal(result.identity.unified,true);assert.equal(result.elapsedMs,15000);
  ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:"c".repeat(40)}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/unexpected runtime identity/);
- ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:prior["opentamin-web"],services:{messages:{commit:prior["opentamin-web"]},delivery:{commit:prior["opentamin-web"]}}}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/deadline exceeded/);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:prior["opentamin-web"],services:{messages:{commit:prior["opentamin-web"]},delivery:{commit:prior["opentamin-web"]},"kish-review":{commit:prior["opentamin-web"]}}}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/deadline exceeded/);
 });
 test("rollback inventory uses the exact deployed version, not latest settings, and detects concurrent drift",async()=>{
  const account="a".repeat(32),version="12345678-1234-1234-1234-123456789012";let reads={};
@@ -141,4 +144,12 @@ test("rollback inventory uses the exact deployed version, not latest settings, a
 });
 test("smoke fails for bad manifest MIME and missing mobile wizard",async()=>{
  for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url)),/MIME mismatch/);
+});
+
+test("one release rejects missing public feature routes or stale landing links even at a matching SHA",async()=>{
+ for(const path of ["/","/participate/","/portfolio/","/documentless/","/api/finance/catalogue"]){
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url)),/T=0 DENIED/);
+ }
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url)),/missing declared controls or links/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url)),/JSON boundary mismatch/);
 });
