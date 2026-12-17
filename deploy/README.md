@@ -88,3 +88,7 @@ The existing private platform main and release contract select one immutable rel
 ## Single canonical customer acceptance — 2026-12-17
 
 One supported release only: exact current canonical main across every declared Worker. Historical versions are inactive rollback and immutable evidence, not alternate products or supported legacy runtimes. Public health, estate inventory, release authority and customer commissioning are distinct. The existing read-only audit observes the anonymous passwordless entry and presence of the existing session binding; it can compare a supplied exact source SHA for diagnostics, not authority. Authenticated acceptance must independently prove Magic Link, Passkey, membership, onboarding, project operations and release recovery. Neither a healthy old estate nor a public login form establishes GA. No new writer, dependency or credential is introduced. Preserve prior recovery versions without serving them as a second release.
+
+## Exact source evidence — 2026-12-17
+
+The existing owner-side GitHub App reader can supply the read-only `inspectReleaseSource` predicate. It checks the actual merged main, successful exact main CI and both jobs, exact handoff attempt and pinned attestor, nonexpired private artifact metadata, and a final main/attempt readback. Its output is evidence only: even success never grants admission or production mutation. Missing owner-side reader or protected execution remains a hard commissioning blocker. No new credential or writer is provisioned. The ZIP digest is not the inner attested payload digest.
