@@ -5,7 +5,7 @@ import {CONFIG} from "./opentamin.mjs";
 const old="b".repeat(40),account="c".repeat(32),version="12345678-1234-1234-1234-123456789012";
 const secret="fixture-private-value",env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"};
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{"content-type":"application/json"}});
-function fixture({exposed=false,healthUnavailable=false,missingZone=false,unreadableWorker=false,missingVideoBinding=false}={}){
+function fixture({exposed=false,healthUnavailable=false,missingZone=false,unreadableWorker=false,missingVideoBinding=false,customerEntryReady=false,sessionBinding=false}={}){
  const calls=[];
  const fetcher=async(url,opts)=>{
   calls.push({url,method:opts.method});assert.equal(opts.method,"GET");
@@ -23,12 +23,13 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
    else if(p.endsWith("/versions/"+version))result={id:version,annotations:{"workers/commit_sha":old},resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]}};
    else if(p.endsWith("/secrets")){
     if(unreadableWorker&&p.endsWith("/opentamin-monitor/secrets"))return json({},403);
-    result=p.endsWith("/opentamin-web/secrets")?[...(!missingVideoBinding?[{name:"KISH_VIDEO_PASSWORD"}]:[]),{name:"UNRELATED_SECRET_NAME"}]:[];
+    result=p.endsWith("/opentamin-web/secrets")?[...(!missingVideoBinding?[{name:"KISH_VIDEO_PASSWORD"}]:[]),{name:"UNRELATED_SECRET_NAME"},...(sessionBinding?[{name:"SIGN_IN_SESSION_KEY"}]:[])]:[];
    }else throw Error("unexpected cloud route");
    return json({success:true,result});
   }
   if(p==="/api/build")return json({commit:old,services:{messages:{commit:old},delivery:{commit:old},"kish-review":{commit:old}},private_untrusted:secret});
   if(p==="/api/health"){if(healthUnavailable)throw Error("network unavailable");return json({ok:false},503);}
+  if(p===CONFIG.customer_acceptance.anonymous_entry.path)return new Response(customerEntryReady?'<form action="/workspace/sign-in/link"><input type="email"></form>':"unavailable",{status:customerEntryReady?401:503,headers:{"content-type":"text/html"}});
   if(p==="/kish/")return new Response('<input name="password">',{headers:{"content-type":"text/html"}});
   if(p==="/kish/assets/client.js")return new Response("",{status:exposed?200:403});
   throw Error("unexpected route");
@@ -123,4 +124,16 @@ test("healthy monitor cannot mask mixed release in public CI",async()=>{
  assert.equal(report.estateOk,false);
  assert.ok(report.publicReasons.includes("public Worker revisions are inconsistent or unavailable"));
  assert.ok(report.reasons.includes("existing production rollback inventory is not reconciled"));
+});
+
+test("customer commissioning never accepts an old or mixed release or substitutes public login for authenticated evidence",async()=>{
+ const f=fixture({customerEntryReady:true,sessionBinding:true});
+ const matching=await inspectEstate({env,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:old});
+ const c=matching.checks.customerCommissioning;
+ assert.equal(c.exactSourceMatch,true);assert.equal(c.anonymousEntryOk,true);assert.equal(c.bindingPresent,true);assert.equal(matching.customerReady,false);assert.deepEqual(c.blockers,["AUTHENTICATED_ACCEPTANCE_UNOBSERVED"]);
+ const stale=await inspectEstate({env,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:"a".repeat(40)});
+ assert.ok(stale.checks.customerCommissioning.blockers.includes("CANONICAL_SOURCE_NOT_LIVE"));assert.equal(stale.customerReady,false);
+ const missing=fixture();const m=await inspectEstate({env,fetcher:missing.fetcher,cloudflare:missing.cloudflare});
+ assert.ok(m.checks.customerCommissioning.blockers.includes("CANONICAL_SOURCE_UNOBSERVED"));assert.ok(m.checks.customerCommissioning.blockers.includes("SESSION_BINDING_ABSENT"));assert.ok(m.checks.customerCommissioning.blockers.includes("PASSWORDLESS_ENTRY_UNVERIFIED"));assert.equal(m.customerReady,false);
+ assert.ok(f.calls.every(c=>c.method==="GET"));assert.equal(JSON.stringify(m).includes(secret),false);
 });

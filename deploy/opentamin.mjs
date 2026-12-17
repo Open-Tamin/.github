@@ -11,7 +11,7 @@ async function readUrl(url,fetcher) {
   const body=await res.text();
   let json=null;
   try { json=JSON.parse(body); } catch {}
-  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),missingMarkers:CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===new URL(url).pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href)])};
+  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===new URL(url).pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href)])};
 }
 // The Web build response covers the two bound services. Monitor is independent.
 export function releaseIdentity(build,monitor){
@@ -32,7 +32,7 @@ export function releaseIdentity(build,monitor){
 export async function inspectLive(fetcher=fetch) {
   const origin=CONFIG.origin;
   const observe=async (path,base=origin)=>{try{return await readUrl(base+path,fetcher);}catch{return {status:null,json:null,contentType:null,length:0,hasPasswordInput:false};}};
-  const [build,monitor,health,entries]=await Promise.all([
+  const [build,monitor,health,entries,customerEntry]=await Promise.all([
     observe("/api/build"),
     observe("/api/build",CONFIG.monitorOrigin),
     observe("/api/health"),
@@ -42,9 +42,10 @@ export async function inspectLive(fetcher=fetch) {
         Promise.all(s.protectedAssets.map(async a=>[a.id,await observe(a.path)]))
       ]);
       return [s.id,{entry,assets:Object.fromEntries(assets)}];
-    }))
+    })),
+    observe(CONFIG.customer_acceptance.anonymous_entry.path)
   ]);
-  return {build,identity:releaseIdentity(build,monitor),health,protected:Object.fromEntries(entries)};
+  return {build,identity:releaseIdentity(build,monitor),health,protected:Object.fromEntries(entries),customerEntry};
 }
 // One declarative, stakeholder-bound protected-surface contract governs both
 // pre-effect admission and post-effect smoke. No route-specific status in code.

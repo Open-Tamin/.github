@@ -216,5 +216,29 @@
     "ci": "public-readback",
     "inventory": "owner-authenticated-cloudflare-api",
     "release_authority": false
+  },
+  "customer_acceptance": {
+    "schema": "opentamin.customer-commissioning.v1",
+    "source": "Open-Tamin/platform",
+    "version_policy": "single-exact-canonical-main",
+    "historical_versions": "inactive-rollback-and-evidence-only",
+    "session_binding": {
+      "worker": "opentamin-web",
+      "name": "SIGN_IN_SESSION_KEY"
+    },
+    "anonymous_entry": {
+      "path": "/workspace/",
+      "status": 401,
+      "content_type": "text/html",
+      "required_marker": "action=\"/workspace/sign-in/link\""
+    },
+    "authenticated_evidence": [
+      "magic-link-delivery-and-consumption",
+      "passkey-registration-and-authentication",
+      "tenant-membership-and-revocation",
+      "customer-onboarding-and-invitation",
+      "private-project-read-create-and-query",
+      "release-exact-sha-and-recovery-drills"
+    ]
   }
 }
