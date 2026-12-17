@@ -35,8 +35,25 @@ export function observedSecrets(bindings){
  });
  return {sourceSha:projection.source_sha,authority:"reviewed-source-contract-projection",rows};
 }
-export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,now=()=>new Date().toISOString()}={}){
- const report={schema:"opentamin.estate-audit.v4",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",publicOk:false,estateOk:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"native release authority, rollback and all drills not verified"],reasons:[],checks:{}};
+// Read-only commissioning evidence never confers release or customer authority.
+export function customerCommissioning(live,bindings,expectedSourceCommit){
+ const c=CONFIG.customer_acceptance,entry=live?.customerEntry,secret=bindings?.[c.session_binding.worker];
+ const bindingPresent=secret?.status==="read"?secret.value.has(c.session_binding.name):null;
+ const anonymousEntryOk=entry?.status===c.anonymous_entry.status&&String(entry.contentType||"").includes(c.anonymous_entry.content_type)&&entry.customerEntryMarker===true;
+ const sourceObserved=typeof expectedSourceCommit==="string"&&HEX.test(expectedSourceCommit);
+ const exactSourceMatch=sourceObserved&&live?.identity?.unified===true&&live.identity.commits["opentamin-web"]===expectedSourceCommit;
+ const blockers=[];
+ if(!sourceObserved)blockers.push("CANONICAL_SOURCE_UNOBSERVED");
+ else if(!exactSourceMatch)blockers.push("CANONICAL_SOURCE_NOT_LIVE");
+ if(!anonymousEntryOk)blockers.push("PASSWORDLESS_ENTRY_UNVERIFIED");
+ if(bindingPresent!==true)blockers.push(bindingPresent===false?"SESSION_BINDING_ABSENT":"SESSION_BINDING_UNOBSERVED");
+ // Caller-supplied SHA is a diagnostic comparison only. Independent authenticated
+ // acceptance remains mandatory, and cannot be inferred from public HTML.
+ blockers.push("AUTHENTICATED_ACCEPTANCE_UNOBSERVED");
+ return {schema:c.schema,versionPolicy:c.version_policy,source:c.source,expectedSourceCommit:sourceObserved?expectedSourceCommit:null,exactSourceMatch,anonymousEntryOk,bindingPresent,authenticatedEvidence:c.authenticated_evidence.map(id=>({id,status:"not-observed"})),blockers,customerReady:false};
+}
+export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,expectedSourceCommit,now=()=>new Date().toISOString()}={}){
+ const report={schema:"opentamin.estate-audit.v4",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"native release authority, rollback and all drills not verified"],reasons:[],checks:{}};
  if(env.GITHUB_REPOSITORY!==CONFIG.owner||env.GITHUB_REF!=="refs/heads/main"){
   report.reasons.push("owner main required");return report;
  }
@@ -63,6 +80,7 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,no
  if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
  report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
  report.checks.runtimeSecrets=observedSecrets(bindings.value);
+ report.checks.customerCommissioning=customerCommissioning(live.value,bindings.value,expectedSourceCommit);
  for(const row of report.checks.runtimeSecrets.rows){
   if(row.liveInventory!=="read")report.reasons.push("Worker secret inventory unavailable "+row.worker);
   else if(!row.live)report.reasons.push("required existing Worker binding absent "+row.name);
@@ -77,7 +95,7 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,no
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  let report;
  try{report=await inspectEstate();}catch{
-  report={schema:"opentamin.estate-audit.v4",stage:"read-only-audit",publicOk:false,estateOk:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
+  report={schema:"opentamin.estate-audit.v4",stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
  }
  mkdirSync("evidence",{recursive:true});
  writeFileSync("evidence/live-preflight.json",JSON.stringify(report,null,2)+"\n");
