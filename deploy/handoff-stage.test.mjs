@@ -147,6 +147,17 @@ test("attestor waits boundedly for exact readiness before one private payload up
 });
 
 
+test("archive proves exact main CI itself and never re-runs the caller's tests",()=>{
+ const yaml=readFileSync(new URL("../.github/workflows/release-handoff.yml",import.meta.url),"utf8");
+ const job=yaml.slice(yaml.indexOf("  archive:\n"),yaml.indexOf("  attest:\n"));assert.ok(job.length>0);
+ assert.match(job,/actions: read/);
+ assert.match(job,/actions\/workflows\/test\.yml\/runs/);
+ assert.match(job,/head_sha="\$GITHUB_SHA"/);
+ assert.match(job,/test \(ubuntu-24\.04\)/);assert.match(job,/visual \(ubuntu-24\.04\)/);
+ assert.ok(job.indexOf("Prove the exact candidate")<job.indexOf("Compile every canonical release Worker"));
+ assert.doesNotMatch(job,/npm test|qa:visual|playwright install|sleep /);
+});
+
 test("runtime empty POST stream is accepted, but nonempty, stalled or contradictory body is denied",async t=>{
  const w=world(t,"release-build"),events=[],opt={...options,diagnostic:e=>events.push(e)};
  const jwt=token(digest,{aud:artifactAudience(digest,"release-build")});
