@@ -137,6 +137,17 @@ export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep
     if(c.id==="health" && r.json?.ok!==true)
       deny("health response is not monitor-verified");
   }
+  // A link the landing must carry is opened too: present but broken behind (the 2026-12 workspace 1101) is a failed release.
+  // The anonymous customer entry answers its declared sign-in; every other required link answers 2xx.
+  const entry=CONFIG.customer_acceptance.anonymous_entry;
+  for(const href of CONFIG.smoke.find(c=>c.id==="root")?.requiredLinks||[]){
+    const r=await readUrl(CONFIG.origin+href,fetcher);
+    responses["link:"+href]={path:href,status:r.status,contentType:r.contentType};
+    if(href===entry.path){
+      if(r.status!==entry.status||!String(r.contentType||"").includes(entry.content_type)||!r.customerEntryMarker)
+        deny("anonymous entry "+href+" expected "+entry.status+" with its sign-in, got "+r.status);
+    }else if(r.status<200||r.status>299)deny("required link "+href+" answers "+r.status);
+  }
   for(const s of CONFIG.protectedSurfaces||[]){
     const entry=await readUrl(CONFIG.origin+s.anonymous.path,fetcher);
     responses[s.anonymous.id]={path:s.anonymous.path,status:entry.status,contentType:entry.contentType};

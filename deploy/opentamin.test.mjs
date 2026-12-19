@@ -9,6 +9,7 @@ function mocked(url){
  if(path==="/api/health")return new Response(JSON.stringify({ok:true}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
+ if(path===CONFIG.customer_acceptance.anonymous_entry.path)return new Response('<form method="post" '+CONFIG.customer_acceptance.anonymous_entry.required_marker+'></form>',{status:CONFIG.customer_acceptance.anonymous_entry.status,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/")return new Response(CONFIG.smoke.find(c=>c.id==="root").requiredLinks.map(h=>'<a href="'+h+'">entry</a>').join(""),{headers:{"content-type":"text/html"}});
  if(path==="/site.webmanifest")return new Response(JSON.stringify({name:"OpenTamin",display:"browser",icons:[{src:"/favicon.svg"}]}),{headers:{"content-type":"application/manifest+json"}});
  if(path==="/project-intake/")return new Response(CONFIG.smoke.find(c=>c.id==="tagged-project-intake").requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":"text/html"}});
@@ -21,7 +22,7 @@ function mocked(url){
 test("post-production smoke binds all declared routes to exact tested SHA",async()=>{
  const doc=await smoke(sha,mocked);
  assert.equal(doc.identity.unified,true);
- assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2);
+ assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.length);
  assert.equal(doc.responses["kish-unauth"].status,200);
 });
 test("smoke denies an unverifiable build",async()=>{
@@ -152,4 +153,16 @@ test("one release rejects missing public feature routes or stale landing links e
  }
  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url)),/missing declared controls or links/);
  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url)),/JSON boundary mismatch/);
+});
+
+test("every link the landing must carry is opened: a server error behind a required link fails the release even when the link is present (workspace 1101, 2026-12-19)",async()=>{
+ const root=CONFIG.smoke.find(c=>c.id==="root");
+ for(const href of root.requiredLinks){
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===href?new Response("error code: 1101",{status:500,headers:{"content-type":"text/plain"}}):mocked(url)),/T=0 DENIED/,href);
+ }
+ const entry=CONFIG.customer_acceptance.anonymous_entry;
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("<p>no sign-in</p>",{status:entry.status,headers:{"content-type":"text/html"}}):mocked(url)),/anonymous entry/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("ok",{status:200,headers:{"content-type":"text/html"}}):mocked(url)),/anonymous entry/);
+ const doc=await smoke(sha,mocked);
+ for(const href of root.requiredLinks)assert.ok(doc.responses["link:"+href],href);
 });
