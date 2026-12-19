@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mirrorDocument, validateSource, OWNER_REPO, download, requireSupplyFloor } from "./sync-kit.mjs";
+import { mirrorDocument, validateSource, OWNER_REPO, download, requireSupplyFloor, acquire, SOURCE } from "./sync-kit.mjs";
 const H = "4d846e2cfc2f71ea8e2822b9933ee10c707b2008";
 const D = "7536ba1ea64a9be2a5f3ce21e829ffa346a5983d764241a770351ed76bd772fd";
 function source() {
@@ -52,4 +52,26 @@ test("required reviewed floor cannot be lost through stale or malformed head; de
  assert.throws(()=>requireSupplyFloor({...descendant,recent:[{sha:H},{sha:H},{sha:floor.minimum_sha}]},floor),/duplicate/);
  assert.throws(()=>requireSupplyFloor({...descendant,recent:undefined},floor),/bounded first-parent history/);
  assert.throws(()=>requireSupplyFloor(descendant,{...floor,evidence:{}}));
+});
+
+test("an upstream head that moves during acquisition is followed to the new head, within a bound",async()=>{
+ const F=JSON.parse((await import("node:fs")).readFileSync(new URL("./supply-floor.json",import.meta.url),"utf8")).minimum_sha;
+ const { createHash }=await import("node:crypto");
+ const bytes=s=>Buffer.alloc(20000,s);
+ const head=(sha,body)=>({v:1,repository:"https://github.com/Iran-Open-Finance/kit",ref:"main",sha,
+  archive:{url:"https://pub-0606a30e9cbf48169d4823ebeaec8395.r2.dev/kit-"+sha+".tar.gz",
+   sha256:createHash("sha256").update(body).digest("hex"),bytes:body.length},
+  recent:[{sha},{sha:F}]});
+ const A="a".repeat(40),B="b".repeat(40),C="c".repeat(40);
+ const body={[A]:bytes("a"),[B]:bytes("b"),[C]:bytes("c")};
+ const fetcherFor=(heads)=>{let reads=0;return async(url)=>{
+  if(url===SOURCE)return new Response(JSON.stringify(head(heads[Math.min(reads++,heads.length-1)],body[heads[Math.min(reads-1,heads.length-1)]])));
+  const sha=url.match(/kit-([a-f0-9]{40})\.tar\.gz$/)[1];return new Response(body[sha]);
+ };};
+ // A is published, B lands while A downloads: the run mirrors B, not a red run
+ const moved=await acquire(fetcherFor([A,B,B]));
+ assert.equal(moved.canonical.sha,B);
+ assert.deepEqual(moved.artifact,body[B]);
+ // a head that never settles inside the bound still refuses: no unbounded chase
+ await assert.rejects(acquire(fetcherFor([A,B,C,A,B,C,A]),3),/did not settle/);
 });

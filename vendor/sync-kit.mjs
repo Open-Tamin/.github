@@ -82,20 +82,30 @@ export async function download(url,limit,fetcher=fetch) {
   } finally {reader.releaseLock();}
   return Buffer.concat(chunks,total);
 }
+const readHead=async(fetcher)=>requireSupplyFloor(JSON.parse((await download(SOURCE,300000,fetcher)).toString("utf8")));
+const sameHead=(a,b)=>a.sha===b.sha&&a.archive.sha256===b.archive.sha256&&a.archive.bytes===b.archive.bytes;
+// One verified (manifest, archive) pair of a single upstream head. The kit publishes a new head on every merge, so a head that
+// moves while its archive downloads is the normal case, not an error: start again from the newer head, a bounded number of times.
+// Every pass re-verifies floor, size and digest; only a head that is the same before and after its download is returned.
+export async function acquire(fetcher=fetch,attempts=3) {
+  let canonical=await readHead(fetcher);
+  for(let i=0;i<attempts;i++){
+    const artifact=await download(canonical.archive.url,100000000,fetcher);
+    if(artifact.length!==canonical.archive.bytes || sha(artifact)!==canonical.archive.sha256)
+      throw Error("Mirror rejected: archive bytes/hash do not match canonical Kit manifest");
+    const latest=await readHead(fetcher);
+    if(sameHead(latest,canonical))return {canonical,artifact};
+    console.log("Upstream head moved from "+canonical.sha+" to "+latest.sha+" during acquisition; acquiring the new head");
+    canonical=latest;
+  }
+  throw Error("Upstream head did not settle within "+attempts+" acquisitions; the next scheduled run mirrors it");
+}
 export async function sync() {
   if(!process.env.GH_TOKEN)throw Error("GH_TOKEN is required only to publish the verified public release");
   if(process.env.GITHUB_REF!=="refs/heads/main" || process.env.GITHUB_REPOSITORY!==OWNER_REPO)
     throw Error("Only reviewed Open-Tamin/.github main may publish the mirror");
   requireOwnerHead();
-  const manifestBytes=await download(SOURCE,300000);
-  const canonical=requireSupplyFloor(JSON.parse(manifestBytes.toString("utf8")));
-  const artifact=await download(canonical.archive.url,100000000);
-  if(artifact.length!==canonical.archive.bytes || sha(artifact)!==canonical.archive.sha256)
-    throw Error("Mirror rejected: archive bytes/hash do not match canonical Kit manifest");
-  // A newer upstream head may have been published while the archive was downloading.
-  const latest=requireSupplyFloor(JSON.parse((await download(SOURCE,300000)).toString("utf8")));
-  if(latest.sha!==canonical.sha||latest.archive.sha256!==canonical.archive.sha256||latest.archive.bytes!==canonical.archive.bytes)
-    throw Error("Upstream head changed during mirror acquisition; retry from the new head");
+  const {canonical,artifact}=await acquire();
   const mirrored=mirrorDocument(canonical);
   const tag="kit-"+canonical.sha;
   const dir=mkdtempSync(join(tmpdir(),"opentamin-kit-"));
