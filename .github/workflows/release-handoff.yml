@@ -12,9 +12,10 @@ jobs:
   archive:
     if: github.repository == 'Open-Tamin/platform' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,13 +40,12 @@ jobs:
         with:
           node-version: 22.22.2
           cache: npm
-      - name: Resolve dependencies and browser without production capabilities
+      - name: Resolve dependencies without production capabilities
         if: inputs.artifact_kind == 'release-build'
         run: |
           set -euo pipefail
           npm ci
           node scripts/kit.mjs
-          npx --no-install playwright install chromium
       - name: Seal the canonical site build before all tests
         if: inputs.artifact_kind == 'release-build'
         id: seal
@@ -67,12 +67,20 @@ jobs:
           const seal=writeSeal(process.cwd(),["site"],{commit:process.env.GITHUB_SHA,build:"npm run build"});
           appendFileSync(process.env.GITHUB_OUTPUT,"sha256="+seal.sha256+"\n");
           NODE
-      - name: Full tests and visual QA against exact candidate
+      # The caller's test and visual gates are defined by the caller's own tree, so running them again here adds no assurance:
+      # the controller reads, itself, that this exact commit already passed both on main, and refuses otherwise (fail-closed, no wait).
+      - name: Prove the exact candidate already passed main test and visual
         if: inputs.artifact_kind == 'release-build'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          npm test
-          npm run qa:visual
+          test "$GITHUB_REPOSITORY" = Open-Tamin/platform
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs" -f event=push -f branch=main -f head_sha="$GITHUB_SHA" -f status=success -f per_page=10)"
+          run="$(printf '%s' "$runs" | jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and .head_branch=="main" and .event=="push" and .path==".github/workflows/test.yml" and .conclusion=="success")] | sort_by(.id) | last | .id')" || { echo "::error::No passing main test run for the exact candidate"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=30" | jq -e '[.jobs[] | select(.name=="test (ubuntu-24.04)" or .name=="visual (ubuntu-24.04)")] | length==2 and all(.[]; .conclusion=="success")' >/dev/null || { echo "::error::Exact candidate's test or visual job did not pass"; exit 1; }
+          echo "Exact candidate passed main test and visual in run $run"
       - name: Compile every canonical release Worker offline from the tested tree
         if: inputs.artifact_kind == 'release-build'
         env:
