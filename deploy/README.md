@@ -92,3 +92,7 @@ One supported release only: exact current canonical main across every declared W
 ## Exact source evidence — 2026-12-17
 
 The existing owner-side GitHub App reader can supply the read-only `inspectReleaseSource` predicate. It checks the actual merged main, successful exact main CI and both jobs, exact handoff attempt and pinned attestor, nonexpired private artifact metadata, and a final main/attempt readback. Its output is evidence only: even success never grants admission or production mutation. Missing owner-side reader or protected execution remains a hard commissioning blocker. No new credential or writer is provisioned. The ZIP digest is not the inner attested payload digest.
+
+## Every required landing link is opened — 2026-12-19
+
+The smoke required the landing to carry `/workspace/` and never opened it, so a release whose workspace answered 1101 (HTTP 500) passed with every Worker on the tested SHA. The smoke now opens every link the root must carry: the anonymous customer entry must answer its declared sign-in (`customer_acceptance.anonymous_entry`: status, content type and marker), and every other required link must answer 2xx. A present but broken link is a failed release, and the rollback path applies. Proven by `deploy/opentamin.test.mjs` (a 500 behind each required link, an entry without its sign-in, an entry that answers 200).
