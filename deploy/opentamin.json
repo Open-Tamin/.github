@@ -199,6 +199,10 @@
         "interval_ms": 5000,
         "consecutive_observations": 2
       },
+      "monitor_verification": {
+        "max_ms": 4500000,
+        "interval_ms": 30000
+      },
       "stage_receipt_is_authority": false,
       "control_plane_activation_is_acceptance": false
     },

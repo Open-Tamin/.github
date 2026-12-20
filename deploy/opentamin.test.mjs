@@ -6,7 +6,7 @@ const sha="a".repeat(40);
 function mocked(url){
  const path=new URL(url).pathname;
  if(path==="/api/build")return new Response(JSON.stringify({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}}}),{status:200,headers:{"content-type":"application/json"}});
- if(path==="/api/health")return new Response(JSON.stringify({ok:true}),{status:200,headers:{"content-type":"application/json"}});
+ if(path==="/api/health")return new Response(JSON.stringify({ok:true,monitor:{status:"passing",last:new Date().toISOString()}}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
  if(path===CONFIG.customer_acceptance.anonymous_entry.path)return new Response('<form method="post" '+CONFIG.customer_acceptance.anonymous_entry.required_marker+'></form>',{status:CONFIG.customer_acceptance.anonymous_entry.status,headers:{"content-type":"text/html; charset=utf-8"}});
@@ -20,7 +20,7 @@ function mocked(url){
  return new Response("missing",{status:404});
 }
 test("post-production smoke binds all declared routes to exact tested SHA",async()=>{
- const doc=await smoke(sha,mocked);
+ const doc=await smoke(sha,mocked,{activatedAt:0});
  assert.equal(doc.identity.unified,true);
  assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.length);
  assert.equal(doc.responses["kish-unauth"].status,200);
@@ -93,7 +93,7 @@ test("post-release identity fails closed on stale or absent dependencies",async(
    if(role!=="monitor")data.services[role].commit=commit;
    return Response.json(data);
   };
-  await assert.rejects(()=>smoke(sha,fetcher),/all declared Workers/);
+  await assert.rejects(()=>smoke(sha,fetcher,{activatedAt:0}),/all declared Workers/);
  }
  await assert.rejects(()=>smoke([sha],mocked),/immutable SHA/);
 });
@@ -144,25 +144,38 @@ test("rollback inventory uses the exact deployed version, not latest settings, a
  assert.equal((await inspectRollback({account,get:drift})).ok,false);
 });
 test("smoke fails for bad manifest MIME and missing mobile wizard",async()=>{
- for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url)),/MIME mismatch/);
+ for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url),{activatedAt:0}),/MIME mismatch/);
 });
 
 test("one release rejects missing public feature routes or stale landing links even at a matching SHA",async()=>{
  for(const path of ["/","/participate/","/portfolio/","/documentless/","/api/finance/catalogue"]){
-  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url)),/T=0 DENIED/);
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url),{activatedAt:0}),/T=0 DENIED/);
  }
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url)),/missing declared controls or links/);
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url)),/JSON boundary mismatch/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/missing declared controls or links/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url),{activatedAt:0}),/JSON boundary mismatch/);
 });
 
 test("every link the landing must carry is opened: a server error behind a required link fails the release even when the link is present (workspace 1101, 2026-12-19)",async()=>{
  const root=CONFIG.smoke.find(c=>c.id==="root");
  for(const href of root.requiredLinks){
-  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===href?new Response("error code: 1101",{status:500,headers:{"content-type":"text/plain"}}):mocked(url)),/T=0 DENIED/,href);
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===href?new Response("error code: 1101",{status:500,headers:{"content-type":"text/plain"}}):mocked(url),{activatedAt:0}),/T=0 DENIED/,href);
  }
  const entry=CONFIG.customer_acceptance.anonymous_entry;
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("<p>no sign-in</p>",{status:entry.status,headers:{"content-type":"text/html"}}):mocked(url)),/anonymous entry/);
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("ok",{status:200,headers:{"content-type":"text/html"}}):mocked(url)),/anonymous entry/);
- const doc=await smoke(sha,mocked);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("<p>no sign-in</p>",{status:entry.status,headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/anonymous entry/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("ok",{status:200,headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/anonymous entry/);
+ const doc=await smoke(sha,mocked,{activatedAt:0});
  for(const href of root.requiredLinks)assert.ok(doc.responses["link:"+href],href);
+});
+test("must-fail first: health is judged only by a monitor run of the candidate (a verdict from before activation never passes or fails a release)",async()=>{
+ const at=Date.parse("2026-12-20T16:20:00Z");let now=at;const clock=()=>now,sleep=async ms=>{now+=ms;};
+ const runs=[{ok:false,monitor:{status:"failing",last:"2026-12-20T15:17:21Z",failed:["landing"]}},{ok:false,monitor:{status:"failing",last:"2026-12-20T15:17:21Z",failed:["landing"]}},{ok:true,monitor:{status:"passing",last:"2026-12-20T17:17:30Z"}}];
+ let n=0;const health=(body)=>async url=>new URL(url).pathname==="/api/health"?new Response(JSON.stringify(body()),{status:body().ok?200:503,headers:{"content-type":"application/json"}}):mocked(url);
+ const doc=await smoke(sha,health(()=>runs[Math.min(n++,runs.length-1)]),{activatedAt:at,clock,sleep});
+ assert.equal(doc.health.monitorRun,"2026-12-20T17:17:30Z","the candidate's own run is the verdict");
+ // the candidate's own run failing is a failed release at once
+ now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:false,monitor:{status:"failing",last:"2026-12-20T16:21:00Z",failed:["landing"]}})),{activatedAt:at,clock,sleep}),/monitor run of the candidate failed: landing/);
+ // no run of the candidate inside the bound is a failed release, never an old verdict
+ now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:true,monitor:{status:"passing",last:"2026-12-20T15:17:21Z"}})),{activatedAt:at,clock,sleep}),/no monitor run of the candidate within/);
+ // a smoke that does not say when the candidate was activated cannot judge health
+ await assert.rejects(()=>smoke(sha,mocked),/activatedAt/);
 });
