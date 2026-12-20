@@ -116,12 +116,38 @@ export async function awaitReleaseIdentity(sourceCommit,priorCommits,fetcher=fet
  }
  deny("runtime convergence deadline exceeded");
 }
-export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep}={}) {
+// Health is judged only by a monitor run of the candidate: /api/health carries the monitor's last run, and a run from before
+// activation describes the previous version (2026-12-20: a release that repaired the failing monitor was rolled back by the old
+// version's verdict, and a healthy old verdict would have passed a broken candidate). Waits, bounded by
+// lifecycle.monitor_verification (at least one monitor cron interval and a run), for a run at or after activatedAt; that run decides.
+export async function awaitCandidateHealth(activatedAt,fetcher=fetch,{clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ if(!Number.isFinite(activatedAt))deny("smoke must name activatedAt: health is judged only by a monitor run of the candidate");
+ const {max_ms,interval_ms}=CONFIG.release_execution.lifecycle.monitor_verification;
+ const start=clock();
+ for(;;){
+  const r=await readUrl(CONFIG.origin+"/api/health",fetcher);
+  const last=Date.parse(r.json?.monitor?.last||"");
+  if(Number.isFinite(last)&&last>=activatedAt){
+   if(r.status!==200||r.json?.ok!==true)deny("monitor run of the candidate failed: "+(r.json?.monitor?.failed||[]).join(", ")+" ("+r.json?.monitor?.last+")");
+   return {r,monitorRun:r.json.monitor.last,waitedMs:clock()-start};
+  }
+  if(clock()-start+interval_ms>max_ms)deny("no monitor run of the candidate within "+max_ms+" ms (last run "+(r.json?.monitor?.last||"none")+")");
+  await sleep(interval_ms);
+ }
+}
+export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep,activatedAt}={}) {
   if(typeof sourceCommit!=="string"||!HEX40.test(sourceCommit))deny("smoke must name immutable SHA");
+  if(!Number.isFinite(activatedAt))deny("smoke must name activatedAt: health is judged only by a monitor run of the candidate");
   const convergence=priorCommits?await awaitReleaseIdentity(sourceCommit,priorCommits,fetcher,{clock,sleep}):null;
   const responses={};
-  let identity;
+  let identity,health;
   for(const c of CONFIG.smoke){
+    if(c.id==="health"){
+      const h=await awaitCandidateHealth(activatedAt,fetcher,{clock,sleep});
+      health={monitorRun:h.monitorRun,waitedMs:h.waitedMs};
+      responses[c.id]={path:c.path,status:h.r.status,contentType:h.r.contentType};
+      continue;
+    }
     const r=await readUrl(CONFIG.origin+c.path,fetcher);
     responses[c.id]={path:c.path,status:r.status,contentType:r.contentType};
     if(r.status!==c.status)deny("smoke "+c.id+" expected "+c.status+" got "+r.status);
@@ -134,8 +160,6 @@ export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep
       if(!identity.unified||identity.commits["opentamin-web"]!==sourceCommit)
         deny("all declared Workers must serve the tested source HEAD");
     }
-    if(c.id==="health" && r.json?.ok!==true)
-      deny("health response is not monitor-verified");
   }
   // A link the landing must carry is opened too: present but broken behind (the 2026-12 workspace 1101) is a failed release.
   // The anonymous customer entry answers its declared sign-in; every other required link answers 2xx.
@@ -161,5 +185,5 @@ export async function smoke(sourceCommit,fetcher=fetch,{priorCommits,clock,sleep
     }
   }
   if(!identity?.unified)deny("missing build receipt");
-  return {schema:"opentamin.smoke.v1",sourceCommit,identity,convergence,at:new Date().toISOString(),responses};
+  return {schema:"opentamin.smoke.v1",sourceCommit,identity,convergence,health,at:new Date().toISOString(),responses};
 }
