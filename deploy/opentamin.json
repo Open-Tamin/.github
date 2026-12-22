@@ -211,7 +211,7 @@
       "test_workflow": ".github/workflows/test.yml",
       "handoff_workflow": ".github/workflows/release-handoff.yml",
       "attestor_path": "Open-Tamin/.github/.github/workflows/release-handoff.yml",
-      "attestor_sha": "6131d67d558534c56c24a0a680035b1bbbeb0a25",
+      "attestor_policy": "controller-main-ancestor-identical-workflow",
       "artifact_name": "private-opentamin-handoff-release-build",
       "required_ci_jobs": [
         "test (ubuntu-24.04)",
