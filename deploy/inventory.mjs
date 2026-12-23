@@ -21,7 +21,7 @@ export {reader as ownerCloudflareReader};
 const expected={
   workers:[...new Set([...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)])],
   d1:["opentamin-web","opentamin-monitor"],
-  r2:["opentamin-backups","opentamin-kish-media"]
+  r2:["opentamin-backups","opentamin-kish-media","opentamin-seal-witness"]
 };
 export function inventoryVerdict(actual) {
  const missing=Object.fromEntries(Object.entries(expected).map(([key,names])=>[
