@@ -51,9 +51,10 @@ test("only read-only Cloudflare list operations can establish an owner resource 
  const proof=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
  assert.equal(proof.ok,true);
  assert.equal(proof.accountVerified,true);
- assert.equal(calls.length,7);
+ assert.equal(calls.length,8);
  assert.ok(calls.some(c=>c.url.endsWith("/r2/buckets/opentamin-backups")));
  assert.ok(calls.some(c=>c.url.endsWith("/r2/buckets/opentamin-kish-media")));
+ assert.ok(calls.some(c=>c.url.endsWith("/r2/buckets/opentamin-seal-witness")));
  assert.ok(calls.every(c=>!c.url.endsWith("/r2/buckets")));
  assert.ok(calls.every(x=>x.method==="GET"));
  assert.equal(JSON.stringify(proof).includes("test-token"),false);
