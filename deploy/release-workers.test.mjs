@@ -106,3 +106,7 @@ test("owner rollback inventory records a first deployment and reconciles the res
  assert.equal(rollback.ok,true);
  assert.deepEqual(rollback.workers[SIGNER],{commit:null,version:null,first_deployment:true});
 });
+test("two Workers behind the site cannot share a build-response role",()=>{
+ const doc={...RELEASE,workers:RELEASE.workers.map(w=>w.behind?{...w,behind:{...w.behind,role:"messages"}}:w)};
+ assert.throws(()=>releaseWorkers(doc,readFixture),/role messages is declared twice/);
+});

@@ -21,7 +21,7 @@ export function releaseWorkers(releaseDoc,readConfig){
   if(!Array.isArray(entries)||!entries.length)deny("release.json declares no workers");
   const roots=entries.filter(e=>e.build);
   if(roots.length!==1)deny("release.json must declare exactly one site Worker with a build URL");
-  const root=roots[0],names=new Set(),paths=new Set();
+  const root=roots[0],names=new Set(),paths=new Set(),roles=new Set();
   return [...entries.filter(e=>e!==root),root].map(e=>{
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
@@ -32,6 +32,10 @@ export function releaseWorkers(releaseDoc,readConfig){
     const site=e===root,behind=e.behind??null,workers_dev=e.workers_dev===true;
     // Identity is read from the site's build tree (behind) or from the Worker's own workers.dev origin; one of the two must exist.
     if(behind&&(behind.worker!==root.wrangler||!behind.role))deny(name+" is behind something other than the site's build tree");
+    if(behind){
+      if(roles.has(behind.role))deny("build-response role "+behind.role+" is declared twice");
+      roles.add(behind.role);
+    }
     if(!site&&!behind&&!workers_dev)deny(name+" has no way to be identified");
     if(!site&&!behind&&!/^[a-z0-9-]+$/.test(releaseDoc.workers_dev||""))deny("release.json names no workers.dev subdomain");
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
