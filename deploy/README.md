@@ -12,6 +12,8 @@ The projection also records each D1 database's name and id, so a changed id is a
 
 The release handoff runs the same script without `--write` on the exact source, from the controller commit the platform pins it to, and fails when that commit's projection differs.
 
+Each config's `workers_dev` must equal `release.json`'s value for that Worker. The projection's `source_sha` is information: nothing verifies it. The public audit reads the projection on main, so after a new one is merged and before it is released the audit expects Workers that are not live yet and is red. The order is: the platform changes its Worker set and its pin in one commit, that commit is released, then the audit is green.
+
 What holds between merging a change here and the platform moving its pin: the handoff still runs the old commit, so it does not check the source against the new projection until the pin moves. Release source evidence requires the handoff workflow and the whole `deploy/` tree at the pinned commit to equal those on main, so after any change under `deploy/` (a script, the projection or this file) it reads runs attested by the old pin as `ATTESTOR_UNVERIFIED`. The pin must then move to the merge commit on main. The handoff reads its own commit from `job.workflow_sha`; the first real handoff after the pin moves is the proof that this works, and it fails closed if it does not.
 
 The release flow is drawn in the platform's committed diagram `opentamin.release.central` (Open-Tamin/platform `docs/ARCHITECTURE.md`); this repository keeps no diagrams of its own.

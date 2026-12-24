@@ -242,3 +242,8 @@ test("one D1 name has one id and one id one name; a service binds only a release
  for(const bad of ['database_id = "x"',""])assert.throws(()=>release(patch(kish,'database_id = "'+web+'"',bad)),/D1 opentamin-web without a database_id/);
  assert.throws(()=>release(patch("workers/comms-engine/wrangler.toml",'"opentamin-mail-sender"','"opentamin-ghost"')),/binds the service opentamin-ghost, which is not released/);
 });
+test("a config's workers_dev must be release.json's value for that Worker",()=>{
+ const patch=(path,from,to)=>p=>p===path?CONFIGS[p].replace(from,to):CONFIGS[p];
+ for(const [path,from,to] of [["workers/backup-signer/wrangler.toml","workers_dev = true","workers_dev = false"],["workers/backup-signer/wrangler.toml","workers_dev = true\n",""],["wrangler.toml","workers_dev = false","workers_dev = true"],["workers/mail-sender/wrangler.toml","workers_dev = false\n",""]])
+  assert.throws(()=>releaseWorkers(RELEASE,patch(path,from,to)),/workers_dev in .* is not release\.json's (true|false)/,path+" "+to);
+});
