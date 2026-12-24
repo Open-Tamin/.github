@@ -116,8 +116,12 @@ test("a first deployment with D1, routes or crons is deployed after the migratio
   assert.ok(at>migrations(calls),name+" "+calls.join(", "));
   const order=calls.filter((c,i)=>i>migrations(calls)&&(c==="deploy "+name||c.startsWith("versions deploy"))).map(c=>c.startsWith("deploy")?name:workers.find(w=>c.endsWith(" "+w.config)).name);
   assert.deepEqual(order,names);
-  // a dependent is uploaded only once the Worker it binds exists
-  for(const later of names.slice(names.indexOf(name)+1))assert.ok(calls.indexOf("versions upload "+later)>at,later);
+  // every other version is uploaded before anything activates; only one that binds the missing Worker waits for it
+  for(const w of set)if(w.name!==name){
+   const upload=calls.indexOf("versions upload "+w.name);
+   if(w.services.includes(name))assert.ok(upload>at,w.name+" binds "+name);
+   else assert.ok(upload>=0&&upload<calls.findIndex(c=>c.startsWith("migrate")),w.name+" "+calls.join(", "));
+  }
  }
  const signer=await run();
  assert.ok(signer.calls.indexOf("deploy "+SIGNER)<signer.calls.findIndex(c=>c.startsWith("migrate")));
@@ -127,6 +131,16 @@ test("a first deployment with D1, routes or crons is deployed after the migratio
  const later=await run({first:["opentamin-comms-engine"],smokeFails:true});
  assert.deepEqual(later.evidence.left_deployed,["opentamin-comms-engine"]);
  assert.equal(later.outcome,"rolled-back");
+});
+test("an upload that fails in the activation pass restores only what was activated and names it",async()=>{
+ const first=["opentamin-comms-engine"]; // the monitor and the site bind it, so their uploads wait for its deploy
+ for(const [failed,activated] of [["opentamin-web",[SIGNER,MAIL,"opentamin-monitor","opentamin-kish-review"]],["opentamin-monitor",[SIGNER,MAIL]]]){
+  const r=await run({first,failOn:"versions upload "+failed});
+  assert.equal(r.outcome,"rolled-back");
+  assert.deepEqual(r.evidence.activated,activated);
+  assert.deepEqual(r.evidence.left_deployed,first);
+  assert.deepEqual(r.calls.slice(r.calls.indexOf("versions upload "+failed)+1),activated.map(n=>"versions deploy "+cfg(n)));
+ }
 });
 test("a failed restore is reported and the other restores continue",async()=>{
  const r=await run({smokeFails:true,rollbackFails:"versions deploy "+cfg("opentamin-comms-engine")});
@@ -141,7 +155,7 @@ test("convergence treats an unreachable first deployment as absent until it answ
  assert.equal(out.identity.unified,true);
 });
 test("an interrupt stops before the next step, restores what was activated and records what stayed deployed",async()=>{
- for(const [at,smokeHangs,activations] of [["deploy "+SIGNER,false,0],["versions deploy "+cfg(MAIL),false,6],[null,true,10]]){
+ for(const [at,smokeHangs,activations] of [["deploy "+SIGNER,false,0],["versions deploy "+cfg(MAIL),false,2],[null,true,10]]){
   const stop=new AbortController();
   const r=await run({onCall:call=>{if(call===at&&!stop.signal.aborted)stop.abort("SIGTERM");},signal:stop.signal,
    smoke:smokeHangs?()=>{setImmediate(()=>stop.abort("SIGINT"));return new Promise(()=>{});}:undefined});

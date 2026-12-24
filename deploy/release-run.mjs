@@ -67,14 +67,19 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     const out=wr(["deploy",...upload(w)]);
     step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
   };
-  // One that can serve or run by itself waits for the migrations; a dependent's upload needs it to exist, so from the first such
-  // Worker on, everything is uploaded in the activation pass instead.
+  // `wrangler versions upload` cannot create a Worker (nor apply Durable Object migrations), so a first deployment is never
+  // uploaded ahead, and an upload that binds a Worker which does not exist yet is refused by Cloudflare. Everything else is
+  // uploaded before anything activates. A first deployment that can serve or run by itself waits for the migrations.
   const waits=w=>first(w)&&(w.databases.length>0||w.routes||w.crons?.length>0);
-  const split=workers.findIndex(waits),early=split<0?workers:workers.slice(0,split);
-  let activated=false;
+  const exists=new Set(versioned.map(w=>w.name)),changed=[];
+  const bound=w=>w.services.every(n=>exists.has(n)||!workers.some(x=>x.name===n));
   evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
-    for(const w of early)await (first(w)?create:prepare)(w);
+    for(const w of workers){
+      if(!bound(w)||waits(w))continue;
+      if(first(w)){ await create(w); exists.add(w.name); }
+      else await prepare(w);
+    }
     step("versions prepared (inactive)",prepared); save();
     // Additive migrations; the backups taken before are the restore path.
     for(const db of databases){
@@ -84,11 +89,11 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     }
     save();
     const activatedAt=Date.now(); // health counts only from a monitor run at or after this instant (Open-Tamin/.github#37)
-    activated=true;
     for(const w of workers){
-      if(first(w)){ if(!early.includes(w))await create(w); continue; }
+      if(first(w)){ if(!deployed.includes(w.name))await create(w); continue; }
       if(!prepared[w.name])await prepare(w);
       await proceed();
+      changed.push(w); evidence.activated=changed.map(x=>x.name); save(); // attempted counts as changed
       activate(w,prepared[w.name],"release "+sha);
     }
     step("activated",{at:new Date(activatedAt).toISOString()});
@@ -102,9 +107,9 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     evidence.failure=String(e.message||e);
     evidence.left_deployed=deployed;
     evidence.outcome="failed-before-activation";
-    if(activated){
+    if(changed.length){
       const unrestored=[];
-      for(const w of versioned){
+      for(const w of changed){
         try{ activate(w,prior[w.name].version,"rollback from "+sha+": "+evidence.failure.slice(0,80)); }
         catch(err){ unrestored.push({worker:w.name,version:prior[w.name].version,error:String(err.message||err)}); }
       }
