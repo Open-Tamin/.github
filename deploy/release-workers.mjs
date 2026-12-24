@@ -15,51 +15,104 @@ function inside(dir,path){
 }
 
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
-// The few facts read from a wrangler.toml: name, [[d1_databases]], whether it declares routes, and its crons. This repository has
-// no TOML parser dependency, so every form this reader would miss is refused, never ignored.
-function readToml(text,where){
-  const refuse=what=>deny("unsupported TOML form in "+where+": "+what);
-  if(/"""|\'\'\'/.test(text))refuse("multi-line string");
-  const lines=text.split(/\r?\n/);
-  // Anything a real TOML parser and this reader could split into lines differently.
-  if(lines.some(line=>/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/.test(line)))refuse("control character");
-  const code=lines.map(line=>/^((?:[^"'#]|"(?:\\.|[^"\\])*"|'[^']*')*)/.exec(line)[1].trimEnd());
-  const plain=code.join("\n");
-  // Allow-list: outside an open array or table, a line is blank, an exact unquoted header or an unquoted bare key.
-  let depth=0;
-  for(const line of code){
-    const bare=line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'""');
-    if(depth===0&&bare.trim()){
-      const header=/^[ \t]*(\[\[?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\]\]?)$/.exec(line)?.[1];
-      if(header){
-        if(header.startsWith("[[")!==header.endsWith("]]"))refuse(header);
-        if(/^\[\[?env[.\]]/.test(header))refuse("environment "+header);
-        continue;
-      }
-      if(!/^[ \t]*[A-Za-z0-9_-]+[ \t]*=/.test(line)||/^[ \t]*(?:env|d1_databases|triggers)[ \t]*=/.test(line))refuse(line.trim());
-    }
-    depth+=(bare.match(/[[{]/g)?.length??0)-(bare.match(/[\]}]/g)?.length??0);
-    if(depth<0)refuse("unbalanced brackets");
-  }
-  if(depth)refuse("unbalanced brackets");
-  const value=(block,key)=>{
-    const line=new RegExp("^[ \\t]*"+key+"[ \\t]*=(.*)$","m").exec(block);
-    if(!line)return undefined;
-    return /^[ \t]*"([^"\\]*)"$/.exec(line[1])?.[1]??refuse(key);
+// The accepted subset of TOML, deliberately smaller than TOML: this repository has no TOML parser dependency. One pass over the
+// lines both validates and extracts; a line that does not match the grammar refuses the file. Everything read from a config is
+// read from the structure this returns.
+const KEY="[A-Za-z0-9_-]+";
+const HEADER=new RegExp("^[ \\t]*(\\[\\[?)("+KEY+"(?:\\."+KEY+")*)(\\]\\]?)[ \\t]*(?:#.*)?$");
+const ASSIGN=new RegExp("^[ \\t]*("+KEY+")[ \\t]*=[ \\t]*");
+// basic string | literal string | boolean | integer
+const SCALAR=/"(?:[^"\\]|\\["\\btnfr]|\\u[0-9A-Fa-f]{4})*"|'[^']*'|true|false|[+-]?(?:0|[1-9](?:_?[0-9])*)/y;
+const BLANK=/^[ \t]*(?:#.*)?$/;
+export function readToml(text,where){
+  const doc={top:{},tables:{},arrays:{}};
+  let line="",number=0,at=0,table=doc.top,routes=null,comma=true;
+  const refuse=what=>deny("unsupported TOML form in "+where+" line "+number+": "+what);
+  const space=()=>{ while(line[at]===" "||line[at]==="\t")at++; };
+  const eat=ch=>{ space(); if(line[at]!==ch)return false; at++; return true; };
+  const end=()=>{ if(!BLANK.test(line.slice(at)))refuse("text after the value"); };
+  const set=(target,key,value)=>{
+    if(key==="__proto__"||Object.hasOwn(target,key))refuse("duplicate or reserved key "+key);
+    target[key]=value;
   };
-  const tables=header=>plain.split(header).slice(1).map(rest=>rest.split(/^[ \t]*\[\[?[A-Za-z]/m)[0]);
-  const top=plain.split(/^[ \t]*\[\[?[A-Za-z]/m)[0];
-  const databases=tables(/^[ \t]*\[\[d1_databases\]\]$/m).map(block=>({name:value(block,"database_name"),migrations_dir:value(block,"migrations_dir")??"migrations"}));
-  const routes=/^[ \t]*(?:routes?[ \t]*=|\[\[?routes?[\].])/m.test(plain);
-  let crons=null;
-  if(/\bcrons\b/.test(plain)){
-    const list=/^[ \t]*crons[ \t]*=[ \t]*\[([^\]]*)\]/m.exec(tables(/^[ \t]*\[triggers\]$/m)[0]??"");
-    if(!list||plain.match(/\bcrons[ \t]*=/g).length!==1||!/^\s*(?:"[^"\\]*"\s*(?:,\s*|$))*$/.test(list[1]))refuse("crons");
-    crons=[...list[1].matchAll(/"([^"]*)"/g)].map(m=>m[1]);
+  const scalar=()=>{
+    space(); SCALAR.lastIndex=at;
+    const token=SCALAR.exec(line)?.[0]??refuse("value");
+    at+=token.length;
+    if(token[0]==='"')return JSON.parse(token);
+    if(token[0]==="'")return token.slice(1,-1);
+    return token==="true"?true:token==="false"?false:Number(token.replaceAll("_",""));
+  };
+  // Items up to `close` on this line, comma separated, a trailing comma allowed.
+  const list=(close,item)=>{ while(!eat(close)){ item(); if(!eat(",")){ if(!eat(close))refuse("expected "+close); return; } } };
+  // The one inline table accepted: an entry of the top-level `routes` array, which the platform's configs declare that way.
+  const route=()=>{
+    if(!eat("{"))return scalar();
+    const entry={};
+    list("}",()=>{ space(); const m=ASSIGN.exec(line.slice(at))??refuse("key"); at+=m[0].length; set(entry,m[1],scalar()); });
+    return entry;
+  };
+  const lines=text.split(/\r?\n/);
+  for(line of lines){
+    number++; at=0;
+    // Anything a real TOML parser could split into lines differently.
+    if(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/.test(line))refuse("control character");
+    if(BLANK.test(line))continue;
+    if(routes){
+      if(eat("]")){ end(); routes=null; continue; }
+      if(!comma)refuse("missing comma");
+      routes.push(route()); comma=eat(","); end(); continue;
+    }
+    const header=HEADER.exec(line);
+    if(header){
+      const [,open,name,close]=header,array=open==="[[",head=name.split(".")[0];
+      if(close.length!==open.length)refuse("table header");
+      if(name.split(".").includes("__proto__")||head==="env"||Object.hasOwn(doc.top,head))refuse("table "+name);
+      // What the controller reads exists in one shape only.
+      if(["d1_databases","r2_buckets","services"].includes(head)&&!(array&&name===head))refuse("table "+name);
+      if(head==="triggers"&&!(!array&&name===head))refuse("table "+name);
+      table={};
+      if(array){
+        if(Object.hasOwn(doc.tables,name))refuse("table and array of tables "+name);
+        (doc.arrays[name]??=[]).push(table);
+      }else{
+        if(Object.hasOwn(doc.arrays,name))refuse("table and array of tables "+name);
+        set(doc.tables,name,table);
+      }
+      continue;
+    }
+    const assign=ASSIGN.exec(line)??refuse("line");
+    const key=assign[1];
+    at=assign[0].length;
+    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers"].includes(key))refuse("key "+key);
+    const inRoutes=table===doc.top&&key==="routes";
+    if(eat("[")){
+      space();
+      if(inRoutes&&(at===line.length||line[at]==="#")){ routes=[]; comma=true; set(table,key,routes); continue; }
+      const values=[];
+      list("]",()=>values.push(inRoutes?route():scalar()));
+      set(table,key,values);
+    }else set(table,key,scalar());
+    end();
   }
-  const durable=/\bdurable_objects\b|\bnew_(?:sqlite_)?classes\b/.test(plain);
-  const buckets=tables(/^[ \t]*\[\[r2_buckets\]\]$/m).map(block=>value(block,"bucket_name"));
-  return {name:value(top,"name"),databases,buckets,routes,crons,durable};
+  if(routes)refuse("routes array is not closed");
+  return doc;
+}
+
+/** The few facts a release takes from one config. */
+function workerFacts(text,where){
+  const {top,tables,arrays}=readToml(text,where);
+  const refuse=what=>deny("unsupported TOML form in "+where+": "+what);
+  const string=value=>value===undefined||typeof value==="string"?value:refuse("expected a string");
+  const databases=(arrays.d1_databases??[]).map(d=>({name:string(d.database_name),migrations_dir:string(d.migrations_dir)??"migrations"}));
+  const buckets=(arrays.r2_buckets??[]).map(b=>string(b.bucket_name));
+  const services=(arrays.services??[]).map(x=>string(x.service));
+  const names=[...Object.keys(top),...Object.keys(tables),...Object.keys(arrays)];
+  const routes=names.some(n=>/^routes?(\.|$)/.test(n));
+  const crons=tables.triggers?.crons??null;
+  if(crons!==null&&!(Array.isArray(crons)&&crons.every(c=>typeof c==="string")))refuse("crons");
+  const durable=names.some(n=>/^durable_objects(\.|$)/.test(n))||(arrays.migrations??[]).some(m=>m.new_classes||m.new_sqlite_classes);
+  return {name:string(top.name),databases,buckets,services,routes,crons,durable};
 }
 
 function prefixed(kind,name){
@@ -78,7 +131,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,databases,buckets,routes,crons,durable}=readToml(readConfig(e.wrangler),e.wrangler);
+    const {name,databases,buckets,services,routes,crons,durable}=workerFacts(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
@@ -95,7 +148,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(!site&&!behind&&!workers_dev)deny(name+" has no way to be identified");
     if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
-    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,routes,crons,durable,first_deployment_possible:!site};
+    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,services,routes,crons,durable,first_deployment_possible:!site};
   });
 }
 

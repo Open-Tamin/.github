@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
 import {inspectRollback} from "./inventory.mjs";
-import {releaseWorkers,releaseDatabases,assertDeclared,releaseBundles,capsuleRelease,priorDeployment} from "./release-workers.mjs";
+import {releaseWorkers,releaseDatabases,assertDeclared,releaseBundles,capsuleRelease,priorDeployment,readToml} from "./release-workers.mjs";
 import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
 
 const workers=releaseWorkers(RELEASE,readFixture),names=workers.map(w=>w.name),sha="a".repeat(40),old="b".repeat(40);
@@ -149,17 +149,46 @@ test("a config with environments is refused",()=>{
  for(const text of ["[env.production]\nname = \"x\"","[env]","[[env.production.d1_databases]]","[ env.a ]"])assert.throws(()=>signerAfter(text),/TOML form/,text);
  assert.throws(()=>signerWith('env = { a = {} }'),/TOML form/);
 });
-test("TOML forms the reader cannot parse are refused, never ignored",()=>{
- for(const text of ['d1_databases = [{ binding = "DB", database_name = "x" }]','"d1_databases" = []','triggers = { crons = ["* * * * *"] }','triggers.crons = ["* * * * *"]','vars = """\nx\n"""'])
-  assert.throws(()=>signerWith(text),/TOML form/,text);
- for(const text of ["[[ d1_databases ]]\ndatabase_name = \"x\"",'[["d1_databases"]]\ndatabase_name = "x"',"[[d1_databases]]\ndatabase_name = \"x\"\nmigrations_dir = 'm'","[triggers]\ncrons = ['* * * * *']"])
-  assert.throws(()=>signerAfter(text),/TOML form/,text);
+test("forms outside the accepted subset are refused with their line number",()=>{
+ for(const text of ['d1_databases = [{ binding = "DB", database_name = "x" }]','"d1_databases" = []','d1_databases = []','r2_buckets = [{ binding = "M", bucket_name = "shared" }]',
+  'triggers = { crons = ["* * * * *"] }','triggers.crons = ["* * * * *"]','vars = """\nx\n"""',"vars = \'\'\'\nx\n\'\'\'",'vars = { A = "1" }','list = [\n  "a",\n]','list = [[1]]','x = 1.5','x = 1\nx = 2',
+  'x = {\n  name = "opentamin-decoy" }','x = [ { y = 1 } ]','vars = {\nname = "opentamin-decoy"\n}','routes = [\n  { pattern = { a = 1 } },\n]','routes = [\n  { pattern = "a" }\n  { pattern = "b" }\n]','routes = [\n  { pattern = "a" },'])
+  assert.throws(()=>signerWith(text),/TOML form in workers\/backup-signer\/wrangler\.toml line \d+/,JSON.stringify(text));
+ for(const text of ["[[ d1_databases ]]",'[["d1_databases"]]',"[d1_databases]","[r2_buckets]","[[triggers]]","[triggers.x]","[observability]","[[observability]]","[__proto__]","__proto__ = 1",
+  "[[d1_databases]]\ndatabase_name = \"opentamin-web\"\ndatabase_name = \"opentamin-web\"",'[x]\nroutes = [{ pattern = "a" }]'])
+  assert.throws(()=>signerAfter(text),/TOML form/,JSON.stringify(text));
 });
-test("routes and crons are read in the inline-array forms the platform uses",()=>{
+test("a table header ends the block before it, whatever its name",()=>{
+ assert.equal(signerAfter('[triggers]\n[_x]\ncrons = ["* * * * *"]')[0].crons,null);
+ assert.throws(()=>signerAfter('[[d1_databases]]\nbinding = "DB"\n[_x]\ndatabase_name = "opentamin-web"'),/unnamed D1/);
+ assert.equal(signerAfter('[_x]\nroutes = "a"\nname = "opentamin-decoy"')[0].name,SIGNER);
+});
+test("strings, literal strings, integers, booleans, one-line arrays and the routes form are read",()=>{
+ const parsed=readToml('a = "q\\"#{" # c\nb = \'{#\'\nc = -1_000\nd = true\ne = ["x", \'y\', 2, false,] # c\n[t.u]\nk = "v"\n[[r]]\n[[r]]\nk = "w"',"x");
+ assert.deepEqual(parsed,{top:{a:'q"#{',b:"{#",c:-1000,d:true,e:["x","y",2,false]},tables:{"t.u":{k:"v"}},arrays:{r:[{},{k:"w"}]}});
+ assert.deepEqual(readToml('routes = [ # c\n  { pattern = "a", custom_domain = true }, # c\n\n  { pattern = "b" }\n]',"x").top.routes,[{pattern:"a",custom_domain:true},{pattern:"b"}]);
+});
+test("the six fixture configs parse to exactly this",()=>{
+ const got=Object.fromEntries(Object.entries(CONFIGS).map(([path,text])=>[path,readToml(text,path)]));
+ const db=(database_name,migrations_dir)=>({binding:"DB",database_name,migrations_dir});
+ const doc=(name,{top={},tables={},arrays={}}={})=>({top:{name,main:"src/index.js",...top},tables:{...tables,observability:{enabled:true}},arrays});
+ const durable=c=>({"durable_objects.bindings":[{name:"X",class_name:c}],migrations:[{tag:"v1",new_sqlite_classes:[c]}]});
+ const services=(...n)=>n.map(service=>({binding:"S",service:"opentamin-"+service}));
+ const route=pattern=>[{pattern,zone_name:"opentamin.com"}],cron=c=>({triggers:{crons:[c]}}),web=db("opentamin-web","../../migrations");
+ assert.deepEqual(got,{
+  "workers/backup-signer/wrangler.toml":doc("opentamin-backup-signer",{arrays:durable("HeadsSigner")}),
+  "workers/mail-sender/wrangler.toml":doc("opentamin-mail-sender",{arrays:{send_email:[{name:"MAIL"}]}}),
+  "workers/comms-engine/wrangler.toml":doc("opentamin-comms-engine",{arrays:{d1_databases:[web],services:services("mail-sender")}}),
+  "workers/monitor/wrangler.toml":doc("opentamin-monitor",{tables:cron("17 * * * *"),arrays:{...durable("MonitorRunner"),d1_databases:[db("opentamin-monitor","migrations"),web],services:services("comms-engine")}}),
+  "workers/kish-review/wrangler.toml":doc("opentamin-kish-review",{top:{routes:route("opentamin.com/kish*")},arrays:{d1_databases:[web]}}),
+  "wrangler.toml":doc("opentamin-web",{top:{routes:route("opentamin.com")},tables:cron("*/15 * * * *"),arrays:{d1_databases:[db("opentamin-web","migrations")],services:services("comms-engine","kish-review","monitor")}})
+ });
+});
+test("routes are read in every form the platform uses",()=>{
  assert.equal(workers[0].routes,false);assert.deepEqual(workers[0].crons,null);
- assert.equal(signerWith('routes = [\n  { pattern = "x.opentamin.com", custom_domain = true },\n]')[0].routes,true);
+ for(const text of ['routes = [\n  { pattern = "x.opentamin.com", custom_domain = true },\n]','routes = ["x.opentamin.com/*"]','route = "x"'])assert.equal(signerWith(text)[0].routes,true,text);
  for(const text of ["[[routes]]\npattern = \"x\"",'[route]\npattern = "x"'])assert.equal(signerAfter(text)[0].routes,true,text);
- assert.deepEqual(signerAfter('[triggers]\n# hourly\ncrons = [\n  "17 * * * *", # one\n  "*/15 * * * *",\n]')[0].crons,["17 * * * *","*/15 * * * *"]);
+ assert.deepEqual(signerAfter('[triggers]\ncrons = ["17 * * * *", \'*/15 * * * *\'] # two')[0].crons,["17 * * * *","*/15 * * * *"]);
  assert.deepEqual(signerAfter("[triggers]\ncrons = []")[0].crons,[]);
 });
 test("control characters, quoted keys, spaced dotted keys and unrecognised headers are refused",()=>{
@@ -169,12 +198,11 @@ test("control characters, quoted keys, spaced dotted keys and unrecognised heade
   assert.throws(()=>signerWith(text),/TOML form/,JSON.stringify(text));
  for(const header of ['[ env ]','["env"]','["routes"]','[[ routes ]]','[env . production]','[triggers ]',"['triggers']",'[a]]'])
   assert.throws(()=>signerAfter(header+'\nx = 1'),/TOML form/,header);
- assert.throws(()=>signerAfter("x = [\n"),/TOML form/,"unbalanced");
 });
-test("tabs, CRLF and continued arrays stay readable",()=>{
+test("tabs and CRLF stay readable",()=>{
  const crlf=releaseWorkers(RELEASE,p=>CONFIGS[p].replaceAll("\n","\r\n"));
- assert.deepEqual(crlf.map(w=>[w.name,w.routes,w.crons]),workers.map(w=>[w.name,w.routes,w.crons]));
- assert.equal(signerWith('x\t=\t[\n  "a.b",\n  { "q" = 1 },\n]')[0].name,SIGNER);
+ assert.deepEqual(crlf,workers);
+ assert.equal(signerWith('x\t=\t["a.b"]\t# c')[0].name,SIGNER);
 });
 test("D1 and bucket names carry the project's prefix",()=>{
  const patch=(path,from,to)=>p=>p===path?CONFIGS[p].replace(from,to):CONFIGS[p];
