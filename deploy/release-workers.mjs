@@ -2,10 +2,10 @@
 // No Worker or database list is written by hand in this repository or in a release runner. Read-only: no network, no writes.
 import {readFileSync,readdirSync,realpathSync} from "node:fs";
 import {join} from "node:path";
-const CONTROLLER=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
-const PROJECT=CONTROLLER.project;
+export const CONTROLLER=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
+export const PROJECT=CONTROLLER.project;
 // workers.dev origins are only ever this account's: the subdomain of the reviewed monitor origin.
-const SUBDOMAIN=new URL(CONTROLLER.monitorOrigin).hostname.split(".")[1];
+export const SUBDOMAIN=new URL(CONTROLLER.monitorOrigin).hostname.split(".")[1];
 // The same relative-path pattern the handoff accepts (.github/workflows/release-handoff.yml).
 const CONFIG_PATH=/^(?:workers\/[a-z0-9-]+\/)?wrangler\.toml$/;
 // A file of the capsule itself: no symlink anywhere below its root.

@@ -6,8 +6,10 @@ import {fileURLToPath} from "node:url";
 import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {inspectEstate} from "./live-preflight.mjs";
-import {CONFIG} from "./opentamin.mjs";
-import {RELEASE,CONFIGS} from "./release-fixture.mjs";
+import {CONFIG,releaseIdentity} from "./opentamin.mjs";
+import {projection,projectedWorkers} from "./release-set.mjs";
+import {releaseWorkers} from "./release-workers.mjs";
+import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
 
 const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40);
 const signer="https://opentamin-backup-signer.tcommerce.workers.dev/api/build";
@@ -61,4 +63,34 @@ test("the committed projection is six Workers, and the handoff checks it against
 });
 test("the controller keeps no hand-written wrangler or Worker list",()=>{
  for(const key of ["wranglers","workers"])assert.equal(Object.hasOwn(CONFIG,key),false,key);
+});
+const committed=()=>JSON.parse(readFileSync(new URL("./opentamin.release-set.json",import.meta.url),"utf8"));
+test("the committed rows are the derivation of the platform-shaped release fixture",()=>{
+ const doc=committed();
+ assert.deepEqual(doc,projection(releaseWorkers(RELEASE,readFixture),doc.source_sha));
+});
+test("each edit of the projection is refused by the loader or the audit",async()=>{
+ const load=doc=>projectedWorkers(doc,CONFIG.origin);
+ assert.equal(load(committed()).length,6);
+ const row=(d,name)=>d.workers.find(w=>w.name==="opentamin-"+name);
+ const edits={
+  "role of another":d=>row(d,"mail-sender").role="messages",
+  "name of another":d=>row(d,"mail-sender").name="opentamin-web",
+  "foreign name":d=>row(d,"mail-sender").name="irof-mail-sender",
+  "origin of another Worker":d=>row(d,"backup-signer").origin=CONFIG.monitorOrigin,
+  "origin on another host":d=>row(d,"backup-signer").origin="https://opentamin-backup-signer.evil.workers.dev",
+  "origin elsewhere":d=>row(d,"backup-signer").origin="https://example.com",
+  "origin with a path":d=>row(d,"backup-signer").origin+="/x",
+  "role and origin":d=>row(d,"backup-signer").role="signer",
+  "no source_sha":d=>delete d.source_sha,
+  "short source_sha":d=>d.source_sha="da14656",
+  "site row removed":d=>d.workers=d.workers.filter(w=>w.name!=="opentamin-web"),
+  "monitor row removed":d=>d.workers=d.workers.filter(w=>w.name!=="opentamin-monitor")
+ };
+ for(const [what,edit] of Object.entries(edits)){const doc=committed();edit(doc);assert.throws(()=>load(doc),/projection is not valid/,what);}
+ // A removed Worker behind the site still shows in the site's build response, which the audit then refuses.
+ const doc=committed();doc.workers=doc.workers.filter(w=>w.name!=="opentamin-mail-sender");
+ const ok={status:200,json:{commit:sha,services}},own=Object.fromEntries(load(doc).filter(w=>!w.site&&!w.behind).map(w=>[w.name,{status:200,json:{commit:sha}}]));
+ assert.equal(releaseIdentity(ok,own,load(committed()).filter(w=>w.name!=="opentamin-backup-signer")).unified,true);
+ assert.equal(releaseIdentity(ok,own,load(doc)).unified,false);
 });

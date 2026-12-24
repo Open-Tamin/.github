@@ -7,6 +7,7 @@ const id=v=>Number.isSafeInteger(v)&&v>0;
 const sha=v=>typeof v==="string"&&hex.test(v);
 const path="/repos/"+repo,controllerPath="/repos/"+CONFIG.owner;
 const workflowPath=C.attestor_path.slice(CONFIG.owner.length+1);
+const releaseSetPath="deploy/opentamin.release-set.json";
 const ok=(x,test)=>{if(!test)throw Error(x);};
 const jobsOk=(rows,names)=>Array.isArray(rows)&&names.every(name=>{
  const found=rows.filter(j=>j.name===name);
@@ -16,7 +17,7 @@ function exactRun(run,runId,commit,workflow,event){
  return run?.id===runId&&run.head_sha===commit&&run.head_branch==="main"&&run.event===event&&run.path===workflow&&run.repository?.full_name===repo&&run.head_repository?.full_name===repo&&id(run.run_attempt);
 }
 export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,now=()=>Date.now()}={}){
- const report={schema:C.schema,source:repo,sourceSha:null,attestorSha:null,controllerSha:null,workflowBlobSha:null,ciRunId:null,handoffRunId:null,runAttempt:null,artifact:null,checks:[],sourceEvidenceOk:false,admissionAllowed:false,deploymentAllowed:false};
+ const report={schema:C.schema,source:repo,sourceSha:null,attestorSha:null,controllerSha:null,workflowBlobSha:null,releaseSetBlobSha:null,ciRunId:null,handoffRunId:null,runAttempt:null,artifact:null,checks:[],sourceEvidenceOk:false,admissionAllowed:false,deploymentAllowed:false};
  try{
   ok("INPUT_INVALID",typeof get==="function"&&id(ciRunId)&&id(handoffRunId)&&id(mergedPr));
   const main=await get(path+"/branches/main"),commit=main?.commit?.sha;
@@ -28,20 +29,25 @@ export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,no
   const refs=handoff.referenced_workflows;
   // A duplicate fixed SHA in the reader drifts whenever the reviewed reusable workflow is repinned.
   // Trust only the exact immutable referenced commit, proven to be on independent controller main,
-  // with the exact same workflow Git blob as reviewed controller main. The job does not check out
-  // controller scripts: its execution boundary is this file and its immutable external action pins.
+  // with the exact same workflow Git blob as reviewed controller main. The workflow runs controller scripts only from that
+  // same commit, and checks the source against the release set there: that blob must equal main's too, so neither a stale pin
+  // nor an edit on main alone can be released.
   ok("ATTESTOR_UNVERIFIED",C.attestor_policy==="controller-main-ancestor-identical-workflow"&&C.attestor_path===CONFIG.owner+"/.github/workflows/release-handoff.yml");
   ok("ATTESTOR_UNVERIFIED",Array.isArray(refs)&&refs.length===1&&sha(refs[0]?.sha)&&refs[0].path===C.attestor_path+"@"+refs[0].sha);
   const attestor=refs[0].sha,controller=await get(controllerPath+"/branches/main"),controllerSha=controller?.commit?.sha;
   ok("ATTESTOR_UNVERIFIED",sha(controllerSha));
-  const [ancestry,pinnedFile,reviewedFile]=await Promise.all([
+  const [ancestry,pinnedFile,reviewedFile,pinnedSet,reviewedSet]=await Promise.all([
    get(controllerPath+"/compare/"+attestor+"..."+controllerSha),
    get(controllerPath+"/contents/"+workflowPath+"?ref="+attestor),
-   get(controllerPath+"/contents/"+workflowPath+"?ref="+controllerSha)
+   get(controllerPath+"/contents/"+workflowPath+"?ref="+controllerSha),
+   get(controllerPath+"/contents/"+releaseSetPath+"?ref="+attestor),
+   get(controllerPath+"/contents/"+releaseSetPath+"?ref="+controllerSha)
   ]);
   ok("ATTESTOR_UNVERIFIED",["ahead","identical"].includes(ancestry?.status)&&ancestry.behind_by===0&&ancestry.base_commit?.sha===attestor&&ancestry.merge_base_commit?.sha===attestor);
-  const exactFile=f=>f?.type==="file"&&f.path===workflowPath&&sha(f.sha);
+  const exactFile=(f,p=workflowPath)=>f?.type==="file"&&f.path===p&&sha(f.sha);
   ok("ATTESTOR_UNVERIFIED",exactFile(pinnedFile)&&exactFile(reviewedFile)&&pinnedFile.sha===reviewedFile.sha);
+  ok("ATTESTOR_UNVERIFIED",exactFile(pinnedSet,releaseSetPath)&&exactFile(reviewedSet,releaseSetPath)&&pinnedSet.sha===reviewedSet.sha);
+  report.releaseSetBlobSha=pinnedSet.sha;
   report.attestorSha=attestor;report.controllerSha=controllerSha;report.workflowBlobSha=pinnedFile.sha;report.checks.push("reviewed-immutable-attestor");
   report.handoffRunId=handoffRunId;report.runAttempt=handoff.run_attempt;
   const [cj,hj,ar]=await Promise.all([get(path+"/actions/runs/"+ciRunId+"/attempts/"+ci.run_attempt+"/jobs?per_page=100"),get(path+"/actions/runs/"+handoffRunId+"/attempts/"+handoff.run_attempt+"/jobs?per_page=100"),get(path+"/actions/runs/"+handoffRunId+"/artifacts?per_page=100")]);

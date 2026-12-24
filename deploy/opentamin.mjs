@@ -26,7 +26,9 @@ export function releaseIdentity(build,own={},workers=PROJECTED){
   const site=workers.find(w=>w.site).name;
   const commits=Object.fromEntries(workers.map(w=>[w.name,w.site?valid(web?.commit):w.behind?valid(web?.services?.[w.behind.role]?.commit):answer(own[w.name])]));
   const target=commits[site];
-  const unified=target!==null&&Object.values(commits).every(c=>c===target);
+  // A service the site reports that no entry accounts for means the set is incomplete: never unified.
+  const roles=new Set(workers.map(w=>w.behind?.role));
+  const unified=target!==null&&Object.values(commits).every(c=>c===target)&&Object.keys(web?.services||{}).every(r=>roles.has(r));
   return {commits,unified,site};
 }
 const ownOrigins=workers=>Object.fromEntries(workers.filter(w=>!w.site&&!w.behind).map(w=>[w.name,w.origin]));

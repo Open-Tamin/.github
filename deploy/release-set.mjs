@@ -4,20 +4,25 @@
 import {readFileSync,writeFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {capsuleRelease} from "./release-workers.mjs";
+import {capsuleRelease,CONTROLLER,PROJECT,SUBDOMAIN} from "./release-workers.mjs";
 
 export const SCHEMA="opentamin.release-set.v1";
 export const FILE=fileURLToPath(new URL("./opentamin.release-set.json",import.meta.url));
 export const projection=(workers,source_sha)=>({schema:SCHEMA,source_sha,workers:workers.map(w=>({name:w.name,role:w.behind?.role??null,origin:w.origin}))});
 export const render=doc=>JSON.stringify(doc,null,2)+"\n";
 
-/** The committed projection as Worker entries: the site has its own origin first in no list, so it is the one at siteOrigin. */
+/** The committed projection as Worker entries, refused unless every row is one this controller could have derived. */
 export function projectedWorkers(doc,siteOrigin){
   const rows=doc?.workers;
-  if(doc?.schema!==SCHEMA||!Array.isArray(rows)||rows.filter(w=>w.origin===siteOrigin).length!==1||
-     rows.some(w=>typeof w.name!=="string"||(w.role===null)===(w.origin===null)))throw Error("T=0 DENIED: release set projection is not valid");
+  const unique=values=>new Set(values).size===values.length;
+  const row=w=>typeof w?.name==="string"&&w.name.startsWith(PROJECT+"-")&&/^[a-z0-9-]+$/.test(w.name)&&(w.role===null)!==(w.origin===null)&&
+    (w.role===null?w.origin===siteOrigin||w.origin==="https://"+w.name+"."+SUBDOMAIN+".workers.dev":typeof w.role==="string"&&w.role.length>0);
+  if(doc?.schema!==SCHEMA||!/^[a-f0-9]{40}$/.test(doc.source_sha||"")||!Array.isArray(rows)||!rows.every(row)||
+     !unique(rows.map(w=>w.name))||!unique(rows.map(w=>w.role).filter(r=>r!==null))||!unique(rows.map(w=>w.origin).filter(o=>o!==null))||
+     rows.filter(w=>w.origin===siteOrigin).length!==1||!rows.some(w=>w.origin===CONTROLLER.monitorOrigin))deny();
   return rows.map(w=>({name:w.name,origin:w.origin,site:w.origin===siteOrigin,behind:w.role===null?null:{role:w.role}}));
 }
+function deny(){throw Error("T=0 DENIED: release set projection is not valid");}
 
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const arg=k=>{const i=process.argv.indexOf("--"+k);return i<0?undefined:process.argv[i+1];};
