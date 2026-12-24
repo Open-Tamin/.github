@@ -107,3 +107,8 @@ test("a signal during the rate-limit wait ends it without a retry; a rollback ca
 test("a child that outlives its time limit is killed and reported",async()=>{
  await assert.rejects(()=>runChild("sleep",["20"],{timeout:200}),/timed out/);
 });
+test("the wait itself is aborted, not sat out",async()=>{
+ const stop=new AbortController(),started=Date.now();setTimeout(()=>stop.abort("SIGINT"),20);
+ await assert.rejects(()=>retrying(async()=>{throw Object.assign(Error("limited"),{stderr:"code: 971 wait 4 seconds"});},{signal:stop.signal})(["x"]),/interrupted by SIGINT/);
+ assert.ok(Date.now()-started<3000,"waited it out");
+});
