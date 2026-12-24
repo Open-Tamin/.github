@@ -40,21 +40,26 @@ export async function priorInventory(workers,{live,getDeployments,readOrigin,all
   return prior;
 }
 
-/** Writes evidence.outcome on every path; after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
-export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save}){
+/** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
+export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal}){
   assertDeclared(workers,Object.keys(prior));
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
   const activate=(w,id,why)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why]);
   const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff];
   const versionId=out=>/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
-  const prepare=w=>{
+  // wrangler runs synchronously: yield before each step so that a signal is delivered, and stop there.
+  const yieldToSignals=()=>new Promise(resolve=>setImmediate(resolve));
+  const proceed=async()=>{await yieldToSignals(); if(signal?.aborted)throw Error("interrupted by "+signal.reason);};
+  const prepare=async w=>{
+    await proceed();
     const out=wr(["versions","upload",...upload(w)]);
     prepared[w.name]=versionId(out)??deny("no version id for "+w.name+"\n"+out.slice(-800));
     evidence.prepared={...prepared}; save();
   };
   // A Worker that does not exist has no version to prepare (and Durable Object migrations cannot be uploaded): it is deployed.
-  const create=w=>{
+  const create=async w=>{
+    await proceed();
     deployed.push(w.name); evidence.left_deployed=[...deployed]; save();
     const out=wr(["deploy",...upload(w)]);
     step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
@@ -66,10 +71,11 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   let activated=false;
   evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
-    for(const w of early)(first(w)?create:prepare)(w);
+    for(const w of early)await (first(w)?create:prepare)(w);
     step("versions prepared (inactive)",prepared); save();
     // Additive migrations; the backups taken before are the restore path.
     for(const db of databases){
+      await proceed();
       const out=wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
       step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
     }
@@ -77,16 +83,19 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     const activatedAt=Date.now(); // health counts only from a monitor run at or after this instant (Open-Tamin/.github#37)
     activated=true;
     for(const w of workers){
-      if(waits(w)){ create(w); continue; }
-      if(first(w)){ if(!early.includes(w))create(w); continue; }
-      if(!prepared[w.name])prepare(w);
+      if(first(w)){ if(!early.includes(w))await create(w); continue; }
+      if(!prepared[w.name])await prepare(w);
+      await proceed();
       activate(w,prepared[w.name],"release "+sha);
     }
     step("activated",{at:new Date(activatedAt).toISOString()});
-    const result=await smoke(sha,{workers,activatedAt,priorCommits:Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]))});
+    await proceed();
+    const interrupted=new Promise((_,reject)=>signal?.addEventListener("abort",()=>reject(Error("interrupted by "+signal.reason)),{once:true}));
+    const result=await Promise.race([smoke(sha,{workers,activatedAt,priorCommits:Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]))}),interrupted]);
     evidence.smoke=result; evidence.outcome="released"; delete evidence.left_deployed;
     step("converged and smoke passed",{identity:result.identity,observations:result.convergence?.observations,monitorRun:result.health?.monitorRun});
   }catch(e){
+    await yieldToSignals(); // the signal that ended a wrangler child may still be pending
     evidence.failure=String(e.message||e);
     evidence.left_deployed=deployed;
     evidence.outcome="failed-before-activation";
@@ -99,6 +108,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
       evidence.outcome=unrestored.length?"rollback-failed":"rolled-back";
       if(unrestored.length)evidence.unrestored=unrestored;
     }
+    if(signal?.aborted&&evidence.outcome!=="rollback-failed")evidence.outcome="interrupted";
     step(evidence.outcome,{failure:evidence.failure,left_deployed:deployed});
   }
   save();

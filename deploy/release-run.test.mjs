@@ -42,7 +42,7 @@ test("an own-origin Worker without identity is recovered only on 404 or unreacha
  for(const status of [200,500])await assert.rejects(()=>inventory({origins:{[SIGNER]:status}},{recoverFirst:[SIGNER]}),/no live identity/);
 });
 
-async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers}={}){
+async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke}={}){
  const tree=services();
  for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];
  const e=estate({absent:first,tree});
@@ -52,14 +52,14 @@ async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers}=
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];
   const name=args[0]==="d1"?"":args.join(" ").match(/(?:bundles\/|-c )([^ ]+)/)[1];
   const call=(verb+" "+name).trim();
-  calls.push(call);
+  calls.push(call);onCall?.(call);
   if(failOn&&call.startsWith(failOn))throw Error("boom "+call);
   if(rollbackFails&&call===rollbackFails&&args.includes(version+"@100%"))throw Error("cannot restore");
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
  };
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
  const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
-  smoke:async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};}});
+  signal,smoke:smoke??(async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};})});
  return {outcome,calls,evidence,saved};
 }
 const cfg=n=>workers.find(w=>w.name===n).config;
@@ -118,4 +118,14 @@ test("convergence treats an unreachable first deployment as absent until it answ
  const fetcher=async url=>{if(url.includes("backup-signer")&&ms<5000)throw Error("ENOTFOUND");return Response.json({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}}});};
  const out=await awaitReleaseIdentity(sha,prior,fetcher,{workers,clock:()=>ms,sleep:async n=>{ms+=n;}});
  assert.equal(out.identity.unified,true);
+});
+test("an interrupt stops before the next step, restores what was activated and records what stayed deployed",async()=>{
+ for(const [at,smokeHangs,activations] of [["deploy "+SIGNER,false,0],["versions deploy "+cfg(MAIL),false,6],[null,true,10]]){
+  const stop=new AbortController();
+  const r=await run({onCall:call=>{if(call===at&&!stop.signal.aborted)stop.abort("SIGTERM");},signal:stop.signal,
+   smoke:smokeHangs?()=>{setImmediate(()=>stop.abort("SIGINT"));return new Promise(()=>{});}:undefined});
+  assert.equal(r.outcome,"interrupted",String(at));
+  assert.deepEqual(r.saved.at(-1).left_deployed,[SIGNER]);
+  assert.equal(r.calls.filter(c=>c.startsWith("versions deploy")).length,activations,String(at));
+ }
 });
