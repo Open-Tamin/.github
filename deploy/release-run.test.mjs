@@ -155,11 +155,11 @@ test("convergence treats an unreachable first deployment as absent until it answ
  assert.equal(out.identity.unified,true);
 });
 test("an interrupt stops before the next step, restores what was activated and records what stayed deployed",async()=>{
- for(const [at,smokeHangs,activations] of [["deploy "+SIGNER,false,0],["versions deploy "+cfg(MAIL),false,2],[null,true,10]]){
+ for(const [at,smokeHangs,activations,outcome] of [["deploy "+SIGNER,false,0,"interrupted"],["versions deploy "+cfg(MAIL),false,2,"rolled-back"],[null,true,10,"rolled-back"]]){
   const stop=new AbortController();
   const r=await run({onCall:call=>{if(call===at&&!stop.signal.aborted)stop.abort("SIGTERM");},signal:stop.signal,
    smoke:smokeHangs?()=>{setImmediate(()=>stop.abort("SIGINT"));return new Promise(()=>{});}:undefined});
-  assert.equal(r.outcome,"interrupted",String(at));
+  assert.deepEqual([r.outcome,r.evidence.interrupted],[outcome,true],String(at));
   assert.deepEqual(r.saved.at(-1).left_deployed,[SIGNER]);
   assert.equal(r.calls.filter(c=>c.startsWith("versions deploy")).length,activations,String(at));
  }

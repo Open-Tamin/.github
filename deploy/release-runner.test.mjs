@@ -4,7 +4,7 @@ import {spawn} from "node:child_process";
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {recorded,parseFlags} from "./release-run.mjs";
+import {recorded,parseFlags,retrying,runChild} from "./release-run.mjs";
 
 const record=async(evidence,body,signal)=>{const saved=[];await recorded({evidence,signal,save:()=>saved.push(structuredClone(evidence))},body);return saved.at(-1);};
 test("a failure in any step writes an outcome and what stayed deployed",async()=>{
@@ -43,4 +43,67 @@ test("unknown, repeated, valueless and missing flags are refused",()=>{
  for(const [argv,message] of [[["--sha","x","--verify-onyl"],/unknown argument --verify-onyl/],[["--sha","x","stray"],/unknown argument stray/],
   [["--sha","x","--sha","y"],/repeated --sha/],[["--sha"],/missing value/],[["--sha","--verify-only"],/missing value/],[[],/missing --sha/]])
   assert.throws(()=>parseFlags(argv,spec),message,argv.join(" "));
+});
+
+// A runner in its own process group, real signals, and rollout() with every "wrangler" call a real child process.
+async function rolled({send,failOn=""}){
+ const dir=mkdtempSync(join(tmpdir(),"rolled-"));
+ try{
+  const script=join(dir,"r.mjs"),out=join(dir,"evidence.json"),mod=name=>JSON.stringify(new URL(name,import.meta.url).href);
+  writeFileSync(script,`import {writeFileSync} from "node:fs";
+import {rollout,recorded,onSignals,retrying,runChild} from ${mod("./release-run.mjs")};
+import {releaseWorkers,releaseDatabases} from ${mod("./release-workers.mjs")};
+import {RELEASE,readFixture} from ${mod("./release-fixture.mjs")};
+const workers=releaseWorkers(RELEASE,readFixture),databases=releaseDatabases(RELEASE,workers),evidence={calls:[]};
+const stop=new AbortController(); onSignals(stop);
+const version="12345678-1234-1234-1234-123456789012",save=()=>writeFileSync(${JSON.stringify(out)},JSON.stringify(evidence));
+const wr=retrying((args,options)=>{
+ const call=args.join(" "),rollback=call.includes(" rollback from "),forward=args[0]==="versions"&&args[1]==="deploy"&&!rollback;
+ evidence.calls.push(rollback?"rollback":args.slice(0,2).join(" "));
+ if(call.includes(${JSON.stringify(failOn||"\u0001")}))return Promise.reject(Object.assign(Error("boom"),{stderr:""}));
+ const phase=rollback?"rollback":forward?"activate":"";
+ return runChild("sh",["-c",phase?"echo "+phase+" >&2; sleep 0.3; echo ok":"echo ok"],{...options,onStderr:t=>process.stderr.write(t)});
+},{signal:stop.signal});
+await recorded({evidence,save,signal:stop.signal},async()=>{
+ const prior=Object.fromEntries(workers.map(w=>[w.name,{version,commit:"b".repeat(40)}]));
+ await rollout({workers,databases,prior,bundles:{},sha:"a".repeat(40),handoff:"1/1",evidence,save,step:()=>{},signal:stop.signal,
+  wr:async(args,options)=>args[1]==="upload"?(await wr(args,options),"Worker Version ID: "+version):wr(args,options),
+  smoke:async()=>({identity:{}})});
+});
+`);
+  const child=spawn(process.execPath,[script],{detached:true,timeout:30000,stdio:["ignore","ignore","pipe"]});
+  const seen=new Set();
+  child.stderr.on("data",data=>{for(const [phase,signal] of Object.entries(send))if(String(data).includes(phase)&&!seen.has(phase)){seen.add(phase);process.kill(-child.pid,signal);}});
+  const code=await new Promise(done=>child.on("close",(c,s)=>done(s??c)));
+  assert.equal(code,0,"the runner outlives its signals");
+  return JSON.parse(readFileSync(out,"utf8"));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+}
+const rollbacks=r=>r.calls.filter(c=>c==="rollback").length;
+test("SIGINT or SIGHUP during an activation restores it, and a second signal does not kill the restore",async()=>{
+ for(const signal of ["SIGINT","SIGHUP"]){
+  const r=await rolled({send:{activate:signal,rollback:signal}});
+  assert.deepEqual([r.outcome,r.interrupted,rollbacks(r),r.unrestored],["rolled-back",true,1,undefined],signal+" "+JSON.stringify(r));
+ }
+});
+test("a signal during a rollback that succeeds reports rolled-back, interrupted",async()=>{
+ const r=await rolled({send:{rollback:"SIGINT"},failOn:"kish-review/wrangler.toml --yes --message release"});
+ assert.ok(rollbacks(r)>1,JSON.stringify(r));
+ assert.deepEqual([r.outcome,r.interrupted,r.unrestored],["rolled-back",true,undefined]);
+});
+test("a signal during the rate-limit wait ends it without a retry; a rollback call keeps retrying",async()=>{
+ const limited=Object.assign(Error("limited"),{stderr:"code: 971 wait 5 seconds"});
+ for(const rollback of [false,true]){
+  const stop=new AbortController();let calls=0,slept=0;
+  const wr=retrying(async(args,options)=>{assert.equal(options.detached,rollback);if(++calls===1)throw limited;return "ok";},
+   {signal:stop.signal,sleep:async(ms,signal)=>{slept=ms;stop.abort("SIGINT");if(signal?.aborted)throw Error("aborted");}});
+  if(rollback)assert.equal(await wr(["x"],{rollback}),"ok");
+  else await assert.rejects(()=>wr(["x"]),/interrupted by SIGINT/);
+  assert.deepEqual([calls,slept],[rollback?2:1,10000]);
+ }
+ const stop=new AbortController();stop.abort("SIGTERM");
+ await assert.rejects(()=>retrying(async()=>assert.fail("ran"),{signal:stop.signal})(["x"]),/interrupted by SIGTERM/);
+});
+test("a child that outlives its time limit is killed and reported",async()=>{
+ await assert.rejects(()=>runChild("sleep",["20"],{timeout:200}),/timed out/);
 });

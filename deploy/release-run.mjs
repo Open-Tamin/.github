@@ -1,5 +1,7 @@
 // The release runner's decisions: what each Worker can return to, and the prepare, migrate, activate, smoke, rollback order.
 // Cloudflare, wrangler and the live site are injected; a runner only wires them.
+import {spawn} from "node:child_process";
+import {setTimeout as delay} from "node:timers/promises";
 import {assertDeclared,priorDeployment} from "./release-workers.mjs";
 
 const HEX40=/^[a-f0-9]{40}$/;
@@ -46,19 +48,19 @@ export async function priorInventory(workers,{live,getDeployments,readOrigin,all
   return prior;
 }
 
-/** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
+/** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted; evidence.interrupted marks a signal); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
 export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal}){
   assertDeclared(workers,Object.keys(prior));
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
-  const activate=(w,id,why)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why]);
+  const activate=(w,id,why,options)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why],options);
   const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff];
   const versionId=out=>/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
   // wrangler runs synchronously: yield before each step so that a signal is delivered, and stop there.
   const proceed=async()=>{await yieldToSignals(); if(signal?.aborted)throw Error("interrupted by "+signal.reason);};
   const prepare=async w=>{
     await proceed();
-    const out=wr(["versions","upload",...upload(w)]);
+    const out=await wr(["versions","upload",...upload(w)]);
     prepared[w.name]=versionId(out)??deny("no version id for "+w.name+"\n"+out.slice(-800));
     evidence.prepared={...prepared}; save();
   };
@@ -66,7 +68,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const create=async w=>{
     await proceed();
     deployed.push(w.name); evidence.left_deployed=[...deployed]; save();
-    const out=wr(["deploy",...upload(w)]);
+    const out=await wr(["deploy",...upload(w)]);
     step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
   };
   // `wrangler versions upload` cannot create a Worker (nor apply Durable Object migrations), so a first deployment is never
@@ -86,7 +88,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     // Additive migrations; the backups taken before are the restore path.
     for(const db of databases){
       await proceed();
-      const out=wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
+      const out=await wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
       step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
     }
     save();
@@ -96,7 +98,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
       if(!prepared[w.name])await prepare(w);
       await proceed();
       changed.push(w); evidence.activated=changed.map(x=>x.name); save(); // attempted counts as changed
-      activate(w,prepared[w.name],"release "+sha);
+      await activate(w,prepared[w.name],"release "+sha);
     }
     step("activated",{at:new Date(activatedAt).toISOString()});
     await proceed();
@@ -112,13 +114,14 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     if(changed.length){
       const unrestored=[];
       for(const w of changed){
-        try{ activate(w,prior[w.name].version,"rollback from "+sha+": "+evidence.failure.slice(0,80)); }
+        try{ await activate(w,prior[w.name].version,"rollback from "+sha+": "+evidence.failure.slice(0,80),{rollback:true}); }
         catch(err){ unrestored.push({worker:w.name,version:prior[w.name].version,error:String(err.message||err)}); }
       }
       evidence.outcome=unrestored.length?"rollback-failed":"rolled-back";
       if(unrestored.length)evidence.unrestored=unrestored;
     }
-    if(signal?.aborted&&evidence.outcome!=="rollback-failed")evidence.outcome="interrupted";
+    // With something restored the outcome says what production is now; "interrupted" means nothing had been activated.
+    if(signal?.aborted){ evidence.interrupted=true; if(!changed.length)evidence.outcome="interrupted"; }
     step(evidence.outcome,{failure:evidence.failure,left_deployed:deployed});
   }
   save();
@@ -151,9 +154,61 @@ export async function recorded({evidence,save,signal},body){
   }finally{
     // A signal that ended a child command is delivered only when the event loop turns.
     await yieldToSignals();
-    if(signal?.aborted&&!["rollback-failed","released"].includes(evidence.outcome))evidence.outcome="interrupted";
+    if(signal?.aborted){
+      evidence.interrupted=true;
+      if([undefined,"failed-before-activation"].includes(evidence.outcome))evidence.outcome="interrupted";
+    }
     evidence.outcome??="failed-before-activation";
     evidence.left_deployed??=[];
     save();
   }
+}
+
+// Time limits of one wrangler call. A mutating call (upload, deploy, migrate, activate) gets 15 minutes; a read gets 5.
+export const MUTATING_TIMEOUT_MS=15*60_000,READ_TIMEOUT_MS=5*60_000;
+
+/** One child process. `detached` puts it in its own process group, so a terminal signal does not reach it. */
+export function runChild(command,args,{cwd,env,timeout,detached=false,onStderr}={}){
+  return new Promise((resolve,reject)=>{
+    const child=spawn(command,args,{cwd,env,detached,stdio:["ignore","pipe","pipe"]});
+    let stdout="",stderr="";
+    const fail=message=>reject(Object.assign(Error(message+"\n"+(stderr||stdout).slice(-800)),{stdout,stderr}));
+    const timer=setTimeout(()=>{
+      try{ detached?process.kill(-child.pid,"SIGKILL"):child.kill("SIGKILL"); }catch{}
+      fail(command+" timed out after "+timeout+" ms");
+    },timeout??MUTATING_TIMEOUT_MS);
+    child.stdout.on("data",d=>{stdout+=d;});
+    child.stderr.on("data",d=>{stderr+=d;onStderr?.(String(d));});
+    child.on("error",e=>{clearTimeout(timer);fail(e.message);});
+    child.on("close",(code,signal)=>{clearTimeout(timer);code===0?resolve(stdout):fail(command+" ended with "+(signal??code));});
+  });
+}
+
+/**
+ * The runner's `wr`: waits out a Cloudflare rate limit (code 971) twice at most. A signal ends the wait and stops every further
+ * call, except a rollback call: that one ignores it and runs detached.
+ */
+export function retrying(once,{signal,sleep=(ms,abort)=>delay(ms,undefined,{signal:abort}),log=()=>{}}={}){
+  return async(args,{rollback=false,mutating=true}={})=>{
+    const stopped=()=>{ if(!rollback&&signal?.aborted)throw Error("interrupted by "+signal.reason); };
+    for(let attempt=0;;attempt+=1){
+      stopped();
+      try{ return await once(args,{detached:rollback,timeout:mutating?MUTATING_TIMEOUT_MS:READ_TIMEOUT_MS}); }
+      catch(e){
+        const text=String(e.stderr||"")+String(e.stdout||"");
+        const wait=/code: 971/.test(text)?Number(/wait (\d+) second/.exec(text)?.[1]||0):0;
+        if(!wait||wait>600||attempt>=2)throw e;
+        stopped();
+        log("rate limited on "+args.slice(0,2).join(" ")+": waiting "+(wait+5)+"s");
+        try{ await sleep((wait+5)*1000,rollback?undefined:signal); }catch(aborted){ stopped(); throw aborted; }
+      }
+    }
+  };
+}
+
+/** SIGINT, SIGTERM and SIGHUP all ask the run to stop; a second one changes nothing. */
+export function onSignals(stop,proc=process){
+  for(const name of ["SIGINT","SIGTERM","SIGHUP"])proc.on(name,()=>stop.abort(name));
+  // After a hang-up the terminal is gone; writing to it must not end the run.
+  for(const stream of [proc.stdout,proc.stderr])stream?.on("error",()=>{});
 }
