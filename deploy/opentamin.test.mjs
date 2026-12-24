@@ -2,6 +2,10 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {smoke,awaitReleaseIdentity,CONFIG,inspectLive,estateProblems,rollbackProblems} from "./opentamin.mjs";
 import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
+import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
+import {RELEASE,readFixture} from "./release-fixture.mjs";
+const workers=releaseWorkers(RELEASE,readFixture),release={workers,databases:releaseDatabases(RELEASE,workers)};
+const names=workers.map(w=>w.name);
 const sha="a".repeat(40);
 function mocked(url){
  const path=new URL(url).pathname;
@@ -20,16 +24,21 @@ function mocked(url){
  return new Response("missing",{status:404});
 }
 test("post-production smoke binds all declared routes to exact tested SHA",async()=>{
- const doc=await smoke(sha,mocked,{activatedAt:0});
+ const doc=await smoke(sha,mocked,{workers,activatedAt:0});
  assert.equal(doc.identity.unified,true);
  assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.length);
  assert.equal(doc.responses["kish-unauth"].status,200);
 });
+test("an unreachable declared origin fails smoke by the Worker's name",async()=>{
+ const signer=workers.find(w=>w.origin&&!w.site&&w.name.endsWith("backup-signer"));
+ await assert.rejects(()=>smoke(sha,async url=>{if(url===signer.origin+"/api/build")throw Error("getaddrinfo ENOTFOUND");return mocked(url);},{workers,activatedAt:0}),
+  e=>e.message==="T=0 DENIED: all declared Workers must serve the tested source HEAD: "+signer.name+" unreachable at "+signer.origin);
+});
 test("smoke denies an unverifiable build",async()=>{
- await assert.rejects(()=>smoke("b".repeat(40),mocked),/T=0 DENIED/);
+ await assert.rejects(()=>smoke("b".repeat(40),mocked,{workers,activatedAt:0}),/T=0 DENIED/);
 });
 test("read-only inventory includes build, health and denied Kish before any write",async()=>{
- const x=await inspectLive(mocked);
+ const x=await inspectLive(mocked,{workers});
  assert.equal(x.health.json.ok,true);
  assert.equal(x.protected.kish.entry.status,200);
 });
@@ -40,7 +49,7 @@ test("only read-only Cloudflare list operations can establish an owner resource 
   calls.push({url,method:options.method});
   const path=new URL(url).pathname;
   let result;
-  if(path.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
+  if(path.endsWith("/workers/scripts"))result=[...names,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
   else if(path.endsWith("/d1/database"))result=[{name:new URL(url).searchParams.get("name")}];
   else if(path.includes("/r2/buckets/"))result={name:path.split("/").at(-1)};
   else if(path.endsWith("/zones"))result=[{id:"b".repeat(32),name:"opentamin.com",account:{id:account}}];
@@ -48,7 +57,7 @@ test("only read-only Cloudflare list operations can establish an owner resource 
   else throw Error("Unexpected inventory endpoint");
   return new Response(JSON.stringify({success:true,result}),{status:200,headers:{"content-type":"application/json"}});
  };
- const proof=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
+ const proof=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()},release);
  assert.equal(proof.ok,true);
  assert.equal(proof.accountVerified,true);
  assert.equal(calls.length,8);
@@ -60,10 +69,10 @@ test("only read-only Cloudflare list operations can establish an owner resource 
  assert.equal(JSON.stringify(proof).includes("test-token"),false);
 });
 test("missing or cross-account Cloudflare inventory is a constitutional denial",async()=>{
- await assert.rejects(()=>inspectCloudflare({account:"wrong"}),/T=0 DENIED/);
+ await assert.rejects(()=>inspectCloudflare({account:"wrong"},release),/T=0 DENIED/);
  const account="a".repeat(32);
  const mock=async()=>new Response(JSON.stringify({success:true,result:[]}),{status:200});
- const verdict=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()});
+ const verdict=await inspectCloudflare({account,get:async path=>(await mock("https://api.cloudflare.com/client/v4"+path,{method:"GET"})).json()},release);
  assert.equal(verdict.ok,false);
  assert.ok(verdict.missing.workers.length>0);
 });
@@ -78,11 +87,11 @@ test("estate protection independently denies exposed assets, missing form and ro
  assert.ok(estateProblems({live,inventory:undefined}).some(x=>x.includes("ownership")));
 });
 test("rollback needs complete exact version and matching live SHA",()=>{
- const live={build:{status:200,json:{commit:sha}},identity:{commits:Object.fromEntries(CONFIG.workers.map(w=>[w,sha]))}};
- const rollback={ok:true,workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
- assert.deepEqual(rollbackProblems(live,rollback),[]);
- rollback.workers[CONFIG.workers.at(-1)].commit="b".repeat(40);
- assert.ok(rollbackProblems(live,rollback).length);
+ const live={build:{status:200,json:{commit:sha}},identity:{site:"opentamin-web",commits:Object.fromEntries(names.map(w=>[w,sha]))}};
+ const rollback={ok:true,workers:Object.fromEntries(names.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
+ assert.deepEqual(rollbackProblems(live,rollback,workers),[]);
+ rollback.workers[names.at(-1)].commit="b".repeat(40);
+ assert.ok(rollbackProblems(live,rollback,workers).length);
 });
 
 test("post-release identity fails closed on stale or absent dependencies",async()=>{
@@ -94,89 +103,89 @@ test("post-release identity fails closed on stale or absent dependencies",async(
    if(role!=="monitor")data.services[role].commit=commit;
    return Response.json(data);
   };
-  await assert.rejects(()=>smoke(sha,fetcher,{activatedAt:0}),/all declared Workers/);
+  await assert.rejects(()=>smoke(sha,fetcher,{workers,activatedAt:0}),/all declared Workers/);
  }
- await assert.rejects(()=>smoke([sha],mocked),/immutable SHA/);
+ await assert.rejects(()=>smoke([sha],mocked,{workers,activatedAt:0}),/immutable SHA/);
 });
 
 test("rollback reconciles each actual service without endorsing an old mixed baseline",async()=>{
- const live=await inspectLive(mocked);
- const rollback={ok:true,workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
- for(const w of CONFIG.workers){
+ const live=await inspectLive(mocked,{workers});
+ const rollback={ok:true,workers:Object.fromEntries(names.map(w=>[w,{commit:sha,version:"12345678-1234-1234-1234-123456789012"}]))};
+ for(const w of names){
   const row=rollback.workers[w];
   for(const bad of ["b".repeat(40),[sha],null]){
    row.commit=bad;
-   assert.ok(rollbackProblems(live,rollback).length);
+   assert.ok(rollbackProblems(live,rollback,workers).length);
   }
   row.commit=sha;
   const saved=row.version;
   row.version="-".repeat(36);
-  assert.ok(rollbackProblems(live,rollback).length);
+  assert.ok(rollbackProblems(live,rollback,workers).length);
   row.version=saved;
  }
  const name="opentamin-mail-sender";
  live.identity.commits[name]="b".repeat(40);
  live.identity.unified=false;
- assert.ok(rollbackProblems(live,rollback).length);
+ assert.ok(rollbackProblems(live,rollback,workers).length);
  rollback.workers[name].commit=live.identity.commits[name];
- assert.deepEqual(rollbackProblems(live,rollback),[]);
+ assert.deepEqual(rollbackProblems(live,rollback,workers),[]);
  delete live.identity.commits[name];
- assert.ok(rollbackProblems(live,rollback).length);
+ assert.ok(rollbackProblems(live,rollback,workers).length);
 });
 
 test("bounded convergence observes old, mixed and stable candidate revisions without treating activation as health",async()=>{
- const prior=Object.fromEntries(CONFIG.workers.map(w=>[w,"b".repeat(40)]));let ms=0;
- const fetcher=async url=>{const data=await mocked(url).json();if(ms<5000)data.commit=prior["opentamin-web"];if(ms<10000)data.services.delivery.commit=prior["opentamin-mail-sender"];return Response.json(data);};
- const result=await awaitReleaseIdentity(sha,prior,fetcher,{clock:()=>ms,sleep:async n=>{ms+=n;}});
+ const prior=Object.fromEntries(names.map(w=>[w,"b".repeat(40)]));let ms=0;
+ const fetcher=async url=>{const data=await mocked(url).json();if(ms<5000)data.commit=prior["opentamin-web"];if(url.includes(".workers.dev"))data.commit=ms<5000?prior["opentamin-web"]:sha;if(ms<10000)data.services.delivery.commit=prior["opentamin-mail-sender"];return Response.json(data);};
+ const result=await awaitReleaseIdentity(sha,prior,fetcher,{workers,clock:()=>ms,sleep:async n=>{ms+=n;}});
  assert.equal(result.identity.unified,true);assert.equal(result.elapsedMs,15000);
- ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:"c".repeat(40)}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/unexpected runtime identity/);
- ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:prior["opentamin-web"],services:{messages:{commit:prior["opentamin-web"]},delivery:{commit:prior["opentamin-web"]},"kish-review":{commit:prior["opentamin-web"]}}}),{clock:()=>ms,sleep:async n=>{ms+=n;}}),/deadline exceeded/);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:"c".repeat(40)}),{workers,clock:()=>ms,sleep:async n=>{ms+=n;}}),/unexpected runtime identity/);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async()=>Response.json({commit:prior["opentamin-web"],services:{messages:{commit:prior["opentamin-web"]},delivery:{commit:prior["opentamin-web"]},"kish-review":{commit:prior["opentamin-web"]}}}),{workers,clock:()=>ms,sleep:async n=>{ms+=n;}}),/deadline exceeded/);
 });
 test("rollback inventory uses the exact deployed version, not latest settings, and detects concurrent drift",async()=>{
  const account="a".repeat(32),version="12345678-1234-1234-1234-123456789012";let reads={};
- const get=async path=>{const worker=CONFIG.workers.find(w=>path.includes("/scripts/"+w+"/"));let result;
+ const get=async path=>{const worker=names.find(w=>path.includes("/scripts/"+w+"/"));let result;
   if(path.endsWith("/deployments")){reads[worker]=(reads[worker]??0)+1;result={deployments:[{id:"fixed",versions:[{version_id:version,percentage:100}]}]};}
   else if(path.endsWith("/versions/"+version))result={id:version,annotations:{"workers/commit_sha":sha},resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:sha}]}};
   else throw Error("unexpected or latest settings read");
   return {success:true,result};
  };
- assert.equal((await inspectRollback({account,get})).ok,true);
- reads={};const drift=async path=>{const r=await get(path),w=CONFIG.workers.find(w=>path.includes("/scripts/"+w+"/"));if(path.endsWith("/deployments")&&reads[w]>1)r.result.deployments[0].id="changed";return r;};
- assert.equal((await inspectRollback({account,get:drift})).ok,false);
+ assert.equal((await inspectRollback({account,get},release)).ok,true);
+ reads={};const drift=async path=>{const r=await get(path),w=names.find(w=>path.includes("/scripts/"+w+"/"));if(path.endsWith("/deployments")&&reads[w]>1)r.result.deployments[0].id="changed";return r;};
+ assert.equal((await inspectRollback({account,get:drift},release)).ok,false);
 });
 test("smoke fails for bad manifest MIME and missing mobile wizard",async()=>{
- for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url),{activatedAt:0}),/MIME mismatch/);
+ for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url),{workers,activatedAt:0}),/MIME mismatch/);
 });
 
 test("one release rejects missing public feature routes or stale landing links even at a matching SHA",async()=>{
  for(const path of ["/","/participate/","/portfolio/","/documentless/","/api/finance/catalogue"]){
-  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url),{activatedAt:0}),/T=0 DENIED/);
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url),{workers,activatedAt:0}),/T=0 DENIED/);
  }
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/missing declared controls or links/);
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url),{activatedAt:0}),/JSON boundary mismatch/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url),{workers,activatedAt:0}),/missing declared controls or links/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url),{workers,activatedAt:0}),/JSON boundary mismatch/);
 });
 
 test("every link the landing must carry is opened: a server error behind a required link fails the release even when the link is present (workspace 1101, 2026-12-19)",async()=>{
  const root=CONFIG.smoke.find(c=>c.id==="root");
  for(const href of root.requiredLinks){
-  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===href?new Response("error code: 1101",{status:500,headers:{"content-type":"text/plain"}}):mocked(url),{activatedAt:0}),/T=0 DENIED/,href);
+  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===href?new Response("error code: 1101",{status:500,headers:{"content-type":"text/plain"}}):mocked(url),{workers,activatedAt:0}),/T=0 DENIED/,href);
  }
  const entry=CONFIG.customer_acceptance.anonymous_entry;
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("<p>no sign-in</p>",{status:entry.status,headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/anonymous entry/);
- await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("ok",{status:200,headers:{"content-type":"text/html"}}):mocked(url),{activatedAt:0}),/anonymous entry/);
- const doc=await smoke(sha,mocked,{activatedAt:0});
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("<p>no sign-in</p>",{status:entry.status,headers:{"content-type":"text/html"}}):mocked(url),{workers,activatedAt:0}),/anonymous entry/);
+ await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===entry.path?new Response("ok",{status:200,headers:{"content-type":"text/html"}}):mocked(url),{workers,activatedAt:0}),/anonymous entry/);
+ const doc=await smoke(sha,mocked,{workers,activatedAt:0});
  for(const href of root.requiredLinks)assert.ok(doc.responses["link:"+href],href);
 });
 test("must-fail first: health is judged only by a monitor run of the candidate (a verdict from before activation never passes or fails a release)",async()=>{
  const at=Date.parse("2026-12-20T16:20:00Z");let now=at;const clock=()=>now,sleep=async ms=>{now+=ms;};
  const runs=[{ok:false,monitor:{status:"failing",last:"2026-12-20T15:17:21Z",failed:["landing"]}},{ok:false,monitor:{status:"failing",last:"2026-12-20T15:17:21Z",failed:["landing"]}},{ok:true,monitor:{status:"passing",last:"2026-12-20T17:17:30Z"}}];
  let n=0;const health=(body)=>async url=>new URL(url).pathname==="/api/health"?new Response(JSON.stringify(body()),{status:body().ok?200:503,headers:{"content-type":"application/json"}}):mocked(url);
- const doc=await smoke(sha,health(()=>runs[Math.min(n++,runs.length-1)]),{activatedAt:at,clock,sleep});
+ const doc=await smoke(sha,health(()=>runs[Math.min(n++,runs.length-1)]),{workers,activatedAt:at,clock,sleep});
  assert.equal(doc.health.monitorRun,"2026-12-20T17:17:30Z","the candidate's own run is the verdict");
  // the candidate's own run failing is a failed release at once
- now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:false,monitor:{status:"failing",last:"2026-12-20T16:21:00Z",failed:["landing"]}})),{activatedAt:at,clock,sleep}),/monitor run of the candidate failed: landing/);
+ now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:false,monitor:{status:"failing",last:"2026-12-20T16:21:00Z",failed:["landing"]}})),{workers,activatedAt:at,clock,sleep}),/monitor run of the candidate failed: landing/);
  // no run of the candidate inside the bound is a failed release, never an old verdict
- now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:true,monitor:{status:"passing",last:"2026-12-20T15:17:21Z"}})),{activatedAt:at,clock,sleep}),/no monitor run of the candidate within/);
+ now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:true,monitor:{status:"passing",last:"2026-12-20T15:17:21Z"}})),{workers,activatedAt:at,clock,sleep}),/no monitor run of the candidate within/);
  // a smoke that does not say when the candidate was activated cannot judge health
- await assert.rejects(()=>smoke(sha,mocked),/activatedAt/);
+ await assert.rejects(()=>smoke(sha,mocked,{workers}),/activatedAt/);
 });

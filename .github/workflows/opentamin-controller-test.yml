@@ -8,6 +8,7 @@ on:
       - deploy/**
       - .github/workflows/opentamin-live-preflight.yml
       - .github/workflows/opentamin-controller-test.yml
+      - .github/workflows/release-handoff.yml
 permissions:
   contents: read
 concurrency:
@@ -26,4 +27,4 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-      - run: node --test deploy/*.test.mjs && node --check deploy/opentamin.mjs && node --check deploy/live-preflight.mjs
+      - run: node --test deploy/*.test.mjs && node --check deploy/opentamin.mjs && node --check deploy/release-workers.mjs && node --check deploy/release-set.mjs && node --check deploy/release-run.mjs && node --check deploy/handoff-pin.mjs && node --check deploy/controller-check.mjs && node --check deploy/live-preflight.mjs
