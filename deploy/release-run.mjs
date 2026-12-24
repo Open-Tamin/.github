@@ -51,6 +51,35 @@ export async function priorInventory(workers,{live,getDeployments,readOrigin,all
   return prior;
 }
 
+/** The names of the secrets a Worker holds, asked through the runner's wrangler caller. `secret list` returns no value. */
+export const secretNames=wr=>async worker=>{
+  const out=await wr(["secret","list","--format","json","-c",worker.config],{mutating:false});
+  let list;
+  try{ list=JSON.parse(out); }catch{ deny("the secret listing of "+worker.name+" is not JSON"); }
+  if(!Array.isArray(list)||!list.every(s=>typeof s?.name==="string"))deny("the secret listing of "+worker.name+" is not a list of secrets");
+  return list.map(s=>s.name);
+};
+
+// Refuses when one of these (existing) Workers lacks a declared secret. Reads names only; records the names checked.
+async function requireSecrets(list,{wr,evidence,save,signal}){
+  const held=secretNames(wr),missing=[];
+  for(const w of list.filter(x=>x.secrets.length)){
+    await yieldToSignals(); if(signal?.aborted)throw Error("interrupted by "+signal.reason);
+    const names=await held(w);
+    const known=evidence.secrets_checked??=[];
+    for(const name of w.secrets)if(!known.some(k=>k.worker===w.name&&k.name===name))known.push({worker:w.name,name});
+    save();
+    missing.push(...w.secrets.filter(n=>!names.includes(n)).map(n=>w.name+"/"+n));
+  }
+  if(missing.length)deny("declared_secret_missing: "+missing.join(", ")+
+    ". The owner sets it on that Worker with `wrangler secret put <name> --name <worker>`; if Cloudflare refuses that with code 10215"+
+    " (the latest uploaded version is not the deployed one), with `wrangler versions secret put <name> --name <worker>`, which creates an"+
+    " undeployed version. Then release again; the release never writes one");
+}
+
+/** The declared-secret check of every Worker that already exists. A runner calls it after priorInventory() and before its first write. */
+export const checkSecrets=(workers,{prior,...io})=>requireSecrets(workers.filter(w=>prior[w.name].first_deployment!==true),io);
+
 /** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted; evidence.interrupted marks a signal); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
 export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal}){
   assertDeclared(workers,Object.keys(prior));
@@ -73,6 +102,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     deployed.push(w.name); evidence.left_deployed=[...deployed]; save();
     const out=await wr(["deploy",...upload(w)]);
     step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
+    await requireSecrets([w],{wr,evidence,save,signal}); // a Worker must exist to hold a secret: checked now, before it counts as released
   };
   // `wrangler versions upload` cannot create a Worker (nor apply Durable Object migrations), so a first deployment is never
   // uploaded ahead, and an upload that binds a Worker which does not exist yet is refused by Cloudflare. Everything else is
@@ -82,6 +112,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const bound=w=>w.services.every(n=>exists.has(n)||!workers.some(x=>x.name===n));
   evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
+    await checkSecrets(workers,{prior,wr,evidence,save,signal}); // before anything is uploaded, deployed, migrated or activated
     for(const w of workers){
       if(!bound(w)||waits(w))continue;
       if(first(w)){ await create(w); exists.add(w.name); }

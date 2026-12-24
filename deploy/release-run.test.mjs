@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {priorInventory,rollout} from "./release-run.mjs";
+import {priorInventory,rollout,checkSecrets,secretNames} from "./release-run.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {releaseIdentity,awaitReleaseIdentity} from "./opentamin.mjs";
 import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
@@ -63,17 +63,24 @@ test("a first deployment failing in the activation pass rolls back what changed 
  assert.ok(restored.includes("versions deploy "+cfg(MAIL))&&!restored.includes("versions deploy "+cfg(name)),restored.join(", "));
 });
 
-async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke}={}){
+const declaredNames=w=>[...w.secrets??[]];
+// What `wrangler secret list --format json` prints.
+const printed=names=>JSON.stringify(names.map(name=>({name,type:"secret_text"})),null,2);
+async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke,held=declaredNames,listing}={}){
  const tree=services();
  for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];
  const e=estate({absent:first,tree});
  const prior=await priorInventory(set,{...e,allowFirst:first});
- const calls=[],saved=[],evidence={};
+ const calls=[],trace=[],saved=[],evidence={};
  const wr=args=>{
+  if(args[0]==="secret"){
+   const w=set.find(x=>x.config===args.at(-1));trace.push("secrets "+w.name);
+   return listing?listing(w):printed(held(w));
+  }
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];
   const name=args[0]==="d1"?"":args.join(" ").match(/(?:bundles\/|-c )([^ ]+)/)[1];
   const call=(verb+" "+name).trim();
-  calls.push(call);onCall?.(call);
+  calls.push(call);trace.push(call);onCall?.(call);
   if(failOn&&call.startsWith(failOn))throw Error("boom "+call);
   if(rollbackFails&&call===rollbackFails&&args.includes(version+"@100%"))throw Error("cannot restore");
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
@@ -81,7 +88,7 @@ async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,o
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
  const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
   signal,smoke:smoke??(async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};})});
- return {outcome,calls,evidence,saved};
+ return {outcome,calls,trace,evidence,saved};
 }
 const cfg=n=>workers.find(w=>w.name===n).config;
 test("first deployment precedes its dependents' uploads; activation keeps order and skips it",async()=>{
@@ -163,4 +170,78 @@ test("an interrupt stops before the next step, restores what was activated and r
   assert.deepEqual(r.saved.at(-1).left_deployed,[SIGNER]);
   assert.equal(r.calls.filter(c=>c.startsWith("versions deploy")).length,activations,String(at));
  }
+});
+
+const lacking=(...pairs)=>w=>declaredNames(w).filter(n=>!pairs.includes(w.name+"/"+n));
+const COMMS="opentamin-comms-engine",MONITOR="opentamin-monitor",listed=[COMMS,MONITOR,"opentamin-web"];
+test("a declared secret that an existing Worker lacks refuses the release before anything is uploaded or migrated",async()=>{
+ const r=await run({held:lacking(MONITOR+"/MONITOR_NOTIFY_TO")});
+ assert.equal(r.outcome,"failed-before-activation");
+ assert.deepEqual(r.calls,[],"no upload, deploy or migration");
+ assert.match(r.evidence.failure,/declared_secret_missing: opentamin-monitor\/MONITOR_NOTIFY_TO\b.*owner sets it/);
+ assert.deepEqual(r.evidence.left_deployed,[]);
+ const two=await run({held:lacking(COMMS+"/OPS_NOTIFY_TO","opentamin-web/SIGN_IN_SESSION_KEY")});
+ assert.match(two.evidence.failure,/declared_secret_missing: opentamin-comms-engine\/OPS_NOTIFY_TO, opentamin-web\/SIGN_IN_SESSION_KEY\b/);
+});
+test("the evidence records the names checked, and only Workers that declare one are listed",async()=>{
+ const r=await run();
+ assert.equal(r.outcome,"released",JSON.stringify(r.evidence));
+ assert.deepEqual(r.trace.filter(c=>c.startsWith("secrets")),listed.map(n=>"secrets "+n));
+ assert.ok(r.trace.indexOf("secrets opentamin-web")<r.trace.findIndex(c=>!c.startsWith("secrets")));
+ assert.deepEqual(r.evidence.secrets_checked,workers.flatMap(w=>declaredNames(w).map(name=>({worker:w.name,name}))));
+ assert.equal(r.evidence.secrets_checked.length,7);
+});
+test("the listing is one fixed read-only wrangler command, parsed strictly",async()=>{
+ const worker=workers.find(w=>w.name===MONITOR),asked=[];
+ const answer=out=>secretNames(async(args,options)=>{asked.push([args,options]);return out;})(worker);
+ assert.deepEqual(await answer(printed(["A","B"])),["A","B"]);
+ assert.deepEqual(asked[0],[["secret","list","--format","json","-c","workers/monitor/wrangler.toml"],{mutating:false}]);
+ assert.deepEqual(await answer("[]"),[]);
+ for(const [out,message] of [["",/not JSON/],["Secret Name: A",/not JSON/],["{}",/not a list of secrets/],['"A"',/not a list of secrets/],["null",/not a list of secrets/],
+  ['["A"]',/not a list of secrets/],["[null]",/not a list of secrets/],['[{"type":"secret_text"}]',/not a list of secrets/],['[{"name":1}]',/not a list of secrets/]])
+  await assert.rejects(()=>answer(out),message,out);
+ await assert.rejects(()=>secretNames(async()=>{throw Error("wrangler ended with 1");})(worker),/ended with 1/);
+});
+test("a listing that fails or cannot be read refuses the release; an empty one misses every declared name",async()=>{
+ for(const [listing,message] of [[()=>{throw Error("wrangler ended with 1");},/ended with 1/],[()=>"{}",/not a list of secrets/],[()=>"oops",/not JSON/],
+  [()=>"[]",/declared_secret_missing: opentamin-comms-engine\/COMMS_RECIPIENT_KEY, opentamin-comms-engine\/OPS_NOTIFY_TO, opentamin-monitor\/MONITOR_NOTIFY_TO, /]]){
+  const r=await run({listing});
+  assert.equal(r.outcome,"failed-before-activation",String(message));
+  assert.deepEqual(r.calls,[]);
+  assert.match(r.evidence.failure,message);
+ }
+});
+test("the check of existing Workers stands alone, for a runner to call before its first write",async()=>{
+ const prior=await inventory(without(COMMS),{allowFirst:[COMMS]}),evidence={},asked=[],saved=[];
+ const check=held=>checkSecrets(workers,{prior,evidence,save:()=>saved.push(structuredClone(evidence)),wr:async args=>{asked.push(args.slice(0,2).join(" ")+" "+args.at(-1));return printed(held(workers.find(w=>w.config===args.at(-1))));}});
+ await check(declaredNames);
+ assert.deepEqual(asked,[MONITOR,"opentamin-web"].map(n=>"secret list "+cfg(n)),"a Worker that does not exist is not listed, and nothing else runs");
+ await check(declaredNames);
+ assert.deepEqual(evidence.secrets_checked,[MONITOR,"opentamin-web"].flatMap(n=>declaredNames(workers.find(w=>w.name===n)).map(name=>({worker:n,name}))),"recorded once");
+ assert.deepEqual(saved.at(-1).secrets_checked,evidence.secrets_checked);
+ await assert.rejects(()=>check(lacking(MONITOR+"/MONITOR_NOTIFY_TO")),/declared_secret_missing: opentamin-monitor\/MONITOR_NOTIFY_TO\b/);
+});
+test("the refusal names both ways the owner can set the secret",async()=>{
+ const r=await run({held:lacking(MONITOR+"/MONITOR_NOTIFY_TO")});
+ assert.match(r.evidence.failure,/`wrangler secret put <name> --name <worker>`.*10215.*`wrangler versions secret put <name> --name <worker>`.*undeployed version/);
+});
+test("a first deployment is checked right after its deploy and is not released without its secrets",async()=>{
+ const ok=await run({first:[COMMS]});
+ assert.equal(ok.outcome,"released",JSON.stringify(ok.evidence));
+ assert.equal(ok.trace[ok.trace.indexOf("deploy "+COMMS)+1],"secrets "+COMMS);
+ assert.ok(ok.trace.indexOf("secrets "+COMMS)>ok.trace.indexOf("deploy "+COMMS),"a Worker that does not exist is not listed");
+ const r=await run({first:[COMMS],held:lacking(COMMS+"/COMMS_RECIPIENT_KEY")});
+ assert.equal(r.outcome,"rolled-back");
+ assert.match(r.evidence.failure,/declared_secret_missing: opentamin-comms-engine\/COMMS_RECIPIENT_KEY\b/);
+ assert.deepEqual(r.evidence.left_deployed,[COMMS]);
+ assert.ok(!r.calls.includes("versions deploy "+cfg("opentamin-web")),"nothing after it activates");
+ assert.deepEqual(r.calls.slice(r.calls.indexOf("deploy "+COMMS)+1),[SIGNER,MAIL].map(n=>"versions deploy "+cfg(n)),"what was activated is restored");
+});
+test("a first deployment made ahead of the migrations stops them when its secret is missing",async()=>{
+ const set=workers.map(w=>w.name===MAIL?{...w,secrets:["MAIL_KEY"]}:w);
+ const r=await run({first:[MAIL],set,held:lacking(MAIL+"/MAIL_KEY")});
+ assert.equal(r.outcome,"failed-before-activation");
+ assert.equal(r.calls.at(-1),"deploy "+MAIL);
+ assert.ok(!r.calls.some(c=>c.startsWith("migrate")||c.startsWith("versions deploy")));
+ assert.deepEqual(r.evidence.left_deployed,[MAIL]);
 });

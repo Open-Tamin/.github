@@ -160,7 +160,7 @@ test("each edit of the projection is refused by the loader or the audit",async()
 test("--write refuses, and leaves untouched, a file the loader would refuse",()=>{
  const dir=mkdtempSync(join(tmpdir(),"write-"));
  try{
-  for(const [path,text] of Object.entries({...CONFIGS,"release.json":JSON.stringify({...RELEASE,databases:[{name:"opentamin-web"}],workers:RELEASE.workers.filter(w=>!w.wrangler.includes("/monitor/"))}),"workers/monitor/wrangler.toml":"","wrangler.toml":CONFIGS["wrangler.toml"].replace(/\n\[\[services\]\]\nbinding = "S"\nservice = "opentamin-monitor"\n/,"")})){mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);}
+  for(const [path,text] of Object.entries({...CONFIGS,"release.json":JSON.stringify({...RELEASE,databases:[{name:"opentamin-web"}],owner:undefined,workers:RELEASE.workers.filter(w=>!w.wrangler.includes("/monitor/"))}),"workers/monitor/wrangler.toml":"","wrangler.toml":CONFIGS["wrangler.toml"].replace(/\n\[\[services\]\]\nbinding = "S"\nservice = "opentamin-monitor"\n/,"")})){mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);}
   const file=join(dir,"set.json");writeFileSync(file,"before");
   const r=spawnSync(process.execPath,[fileURLToPath(new URL("./release-set.mjs",import.meta.url)),"--release",dir,"--write","--sha",sha,"--file",file],{encoding:"utf8",timeout:30000});
   assert.equal(r.status,1,r.stdout);assert.match(r.stderr,/projection is not valid/);
@@ -180,4 +180,14 @@ test("a runner refuses a source whose databases or Workers differ from the revie
  const moved=databases.map((d,i)=>i?d:{...d,id:"0".repeat(8)+d.id.slice(8)});
  assert.throws(()=>assertProjected(committed(),{workers,databases:moved}),/differs from the reviewed projection/);
  assert.throws(()=>assertProjected(committed(),{workers:workers.slice(1),databases}),/differs from the reviewed projection/);
+});
+
+test("the projection carries the declared secret names, and a drift or a bad row is refused",()=>{
+ const workers=releaseWorkers(RELEASE,readFixture),databases=releaseDatabases(RELEASE,workers),doc=projection(workers,sha,databases);
+ assert.deepEqual(doc.secrets?.filter(s=>s.worker==="opentamin-monitor"),[{worker:"opentamin-monitor",name:"MONITOR_NOTIFY_TO"}]);
+ assert.equal(doc.secrets.length,7);
+ assertProjected(doc,{workers,databases});
+ assert.throws(()=>assertProjected({...doc,secrets:doc.secrets.slice(1)},{workers,databases}),/differs from the reviewed projection/);
+ for(const secrets of [undefined,[...doc.secrets,doc.secrets[0]],[{worker:"opentamin-ghost",name:"A"}],[{worker:"opentamin-web",name:"lower"}],[{worker:"opentamin-web",name:"A",value:"x"}]])
+  assert.throws(()=>projectedWorkers({...doc,secrets},CONFIG.origin),/projection is not valid/,JSON.stringify(secrets));
 });

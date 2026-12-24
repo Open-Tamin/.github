@@ -42,5 +42,35 @@
       "name": "opentamin-monitor",
       "id": "899cb9a9-c2bd-4a36-a517-1b281461d6c9"
     }
+  ],
+  "secrets": [
+    {
+      "worker": "opentamin-comms-engine",
+      "name": "COMMS_RECIPIENT_KEY"
+    },
+    {
+      "worker": "opentamin-comms-engine",
+      "name": "OPS_NOTIFY_TO"
+    },
+    {
+      "worker": "opentamin-monitor",
+      "name": "MONITOR_NOTIFY_TO"
+    },
+    {
+      "worker": "opentamin-web",
+      "name": "KISH_VIDEO_PASSWORD"
+    },
+    {
+      "worker": "opentamin-web",
+      "name": "SIGN_IN_ADDRESS_PEPPER"
+    },
+    {
+      "worker": "opentamin-web",
+      "name": "SIGN_IN_SESSION_KEY"
+    },
+    {
+      "worker": "opentamin-web",
+      "name": "WORKSPACE_OWNER_ADDRESS"
+    }
   ]
 }
