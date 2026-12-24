@@ -18,14 +18,14 @@ function estate({absent=[],tree=services(),origins={},buildStatus=200}={}){
 }
 const inventory=(e,flags={},set=workers)=>priorInventory(set,{...estate(e),...flags});
 
-test("a Worker without D1, routes or crons is first-deployed without a flag; one with them needs --allow-first",async()=>{
- const prior=await inventory({absent:[SIGNER]});
- assert.deepEqual(prior[SIGNER],{first_deployment:true,version:null,commit:null});
- for(const name of ["opentamin-comms-engine","opentamin-kish-review","opentamin-monitor"]){
-  const tree=services();if(name==="opentamin-comms-engine")delete tree.messages;if(name==="opentamin-kish-review")delete tree["kish-review"];
-  await assert.rejects(()=>inventory({absent:[name],tree}),new RegExp("--allow-first "+name));
-  assert.equal((await inventory({absent:[name],tree},{allowFirst:[name]}))[name].first_deployment,true);
+const without=name=>{const tree=services(),w=workers.find(x=>x.name===name);if(w.behind)delete tree[w.behind.role];return {absent:[name],tree};};
+test("every first deployment needs --allow-first, whatever the Worker binds",async()=>{
+ for(const name of names.slice(0,-1)){
+  await assert.rejects(()=>inventory(without(name)),new RegExp(name+" does not exist.*--allow-first "+name),name);
+  assert.deepEqual((await inventory(without(name),{allowFirst:[name]}))[name],{first_deployment:true,version:null,commit:null});
  }
+ await assert.rejects(()=>inventory({absent:[SIGNER]}),/Durable Object.*new empty one.*keys/);
+ await assert.rejects(()=>inventory(without(MAIL)),e=>!/Durable Object/.test(e.message));
  for(const flag of ["allowFirst","recoverFirst"])await assert.rejects(()=>inventory({},{[flag]:["opentamin-ghost"]}),/not declared/);
 });
 test("a Worker behind the site that exists but is not in its build tree is recovered, with its rollback version",async()=>{
@@ -43,7 +43,7 @@ test("an own-origin Worker without identity is recovered only on 404 or unreacha
 });
 
 async function run({failOn,smokeFails,rollbackFails}={}){
- const tree=services(),prior=await inventory({absent:[SIGNER],tree});
+ const tree=services(),prior=await inventory({absent:[SIGNER],tree},{allowFirst:[SIGNER]});
  const calls=[],saved=[],evidence={};
  const wr=args=>{
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];

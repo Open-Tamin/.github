@@ -43,7 +43,8 @@ function readToml(text,where){
     if(!list||plain.match(/\bcrons[ \t]*=/g).length!==1||!/^\s*(?:"[^"\\]*"\s*(?:,\s*|$))*$/.test(list[1]))refuse("crons");
     crons=[...list[1].matchAll(/"([^"]*)"/g)].map(m=>m[1]);
   }
-  return {name:value(top,"name"),databases,routes,crons};
+  const durable=/\bdurable_objects\b|\bnew_(?:sqlite_)?classes\b/.test(plain);
+  return {name:value(top,"name"),databases,routes,crons,durable};
 }
 
 /** Every declared Worker in activation order: release.json's own order (dependencies first), the public site last. */
@@ -57,7 +58,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,databases,routes,crons}=readToml(readConfig(e.wrangler),e.wrangler);
+    const {name,databases,routes,crons,durable}=readToml(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
@@ -72,7 +73,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(!site&&!behind&&!workers_dev)deny(name+" has no way to be identified");
     if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
-    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,routes,crons,first_deployment_possible:!site};
+    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,routes,crons,durable,first_deployment_possible:!site};
   });
 }
 

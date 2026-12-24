@@ -15,9 +15,10 @@ export async function priorInventory(workers,{live,getDeployments,readOrigin,all
     const commit=live.identity.commits[w.name];
     if(dep.first_deployment){
       if(commit!==null)deny("a Worker that does not exist answers an identity: "+w.name);
-      // A renamed Worker must not silently become a new one with the old one's data, routes or schedule.
-      if((w.databases.length||w.routes||w.crons?.length)&&!allowFirst.includes(w.name))
-        deny(w.name+" does not exist and binds D1 or declares routes or crons: a first deployment needs --allow-first "+w.name);
+      // A deleted or renamed Worker must never be silently re-created: creating one is always the owner's act.
+      if(!allowFirst.includes(w.name))
+        deny(w.name+" does not exist: a first deployment needs --allow-first "+w.name+
+          (w.durable?". It has a Durable Object: a re-creation starts with a new empty one, so any keys or state the old one held are lost":""));
       prior[w.name]={first_deployment:true,version:null,commit:null};
       continue;
     }

@@ -10,7 +10,7 @@ The public CI audit cannot read the private contract. It uses `opentamin.release
 
 The release flow is drawn in the platform's committed diagram `opentamin.release.central` (Open-Tamin/platform `docs/ARCHITECTURE.md`); this repository keeps no diagrams of its own.
 
-`release-run.mjs` holds the runner's decisions. A first deployment of a Worker that binds D1 or declares routes or crons stops unless named with `--allow-first <name>`, so a renamed Worker is not silently created. A Worker left by an incomplete first deployment is recovered: behind the site when the live build response has no key for its role; at its own origin when that answers 404 or nothing and it is named with `--recover-first <name>`. Every failure writes an outcome and the list of Workers left deployed.
+`release-run.mjs` holds the runner's decisions. Every first deployment stops unless named with `--allow-first <name>`: a deleted or renamed Worker is never silently re-created (a Durable Object, such as the backup signer's key, would start empty). A Worker left by an incomplete first deployment is recovered: behind the site when the live build response has no key for its role; at its own origin when that answers 404 or nothing and it is named with `--recover-first <name>`. Every failure writes an outcome and the list of Workers left deployed.
 
 ## Recovery is fail-closed
 
