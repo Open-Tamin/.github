@@ -8,7 +8,7 @@ No Worker or D1 list is written by hand here. `release-workers.mjs` reads the `w
 
 The public CI audit cannot read the private contract. It uses `opentamin.release-set.json`, a generated projection (name, build-response role, own origin), and fails unless every entry answers with one commit. Only `node deploy/release-set.mjs --release <dir> --write` writes it. The release handoff runs the same script without `--write` on the exact source, from the controller commit the platform pins it to, and fails when that commit's projection differs.
 
-What holds between merging a change here and the platform moving its pin: the handoff still runs the old commit, so it does not check the source against the new projection until the pin moves; and release source evidence reads a run attested by the old pin as `ATTESTOR_UNVERIFIED` when the workflow or the projection on main differs from the pinned one. After a merge here, the pin must move to the merge commit on main.
+What holds between merging a change here and the platform moving its pin: the handoff still runs the old commit, so it does not check the source against the new projection until the pin moves; and release source evidence does not accept a run attested by the old pin when the workflow or the projection on main differs from the pinned one (`ATTESTOR_UNVERIFIED`), or when the pinned commit has no projection file (`SOURCE_EVIDENCE_UNAVAILABLE`, the case for a pin older than the file). After a merge here, the pin must move to the merge commit on main.
 
 The release flow is drawn in the platform's committed diagram `opentamin.release.central` (Open-Tamin/platform `docs/ARCHITECTURE.md`); this repository keeps no diagrams of its own.
 
