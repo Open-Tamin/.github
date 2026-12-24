@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,readdirSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
@@ -13,11 +13,20 @@ const SIGNER="opentamin-backup-signer",signerUrl="https://"+SIGNER+".tcommerce.w
 const version="12345678-1234-1234-1234-123456789012",account="c".repeat(32);
 const tree=c=>({commit:c,services:{messages:{commit:c},delivery:{commit:c},"kish-review":{commit:c}}});
 
+// A capsule built on disk as the handoff builds one: configs, and a bundle directory named by each config's own `name`.
 test("every declared Worker is released",()=>{
- const declared=RELEASE.workers.map(w=>/^name = "([^"]+)"/m.exec(CONFIGS[w.wrangler])[1]);
- assert.equal(declared.length,6);
- assert.deepEqual([...names].sort(),[...declared].sort());
- assert.equal(Object.hasOwn(CONFIG,"workers"),false,"no hand-written Worker list");
+ const dir=mkdtempSync(join(tmpdir(),"released-"));
+ try{
+  const put=(path,text)=>{mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);};
+  put("release.json",JSON.stringify(RELEASE));
+  for(const [path,text] of Object.entries(CONFIGS))put(path,text);
+  const onDisk=()=>readdirSync(dir,{recursive:true}).filter(p=>p.endsWith("wrangler.toml")).sort();
+  for(const path of onDisk())put("bundles/"+/^name = "([^"]+)"/m.exec(readFileSync(join(dir,path),"utf8"))[1]+"/index.js","");
+  const released=capsuleRelease(dir).workers;
+  assert.deepEqual(released.map(w=>w.config).sort(),onDisk());
+  assert.deepEqual(released.map(w=>w.name).sort(),readdirSync(join(dir,"bundles")).sort());
+  assert.equal(Object.keys(releaseBundles(dir,released)).length,onDisk().length);
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test("order is release.json's with the site last, and stable",()=>{
  const expected=[SIGNER,"opentamin-mail-sender","opentamin-comms-engine","opentamin-monitor","opentamin-kish-review","opentamin-web"];
