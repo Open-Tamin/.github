@@ -152,3 +152,20 @@ test("each edit of the projection is refused by the loader or the audit",async()
  assert.equal(releaseIdentity(ok,own,load(committed()).filter(w=>w.name!=="opentamin-backup-signer")).unified,true);
  assert.equal(releaseIdentity(ok,own,load(doc)).unified,false);
 });
+test("--write refuses, and leaves untouched, a file the loader would refuse",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"write-"));
+ try{
+  for(const [path,text] of Object.entries({...CONFIGS,"release.json":JSON.stringify({...RELEASE,databases:[{name:"opentamin-web"}],workers:RELEASE.workers.filter(w=>!w.wrangler.includes("/monitor/"))}),"workers/monitor/wrangler.toml":""})){mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);}
+  const file=join(dir,"set.json");writeFileSync(file,"before");
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL("./release-set.mjs",import.meta.url)),"--release",dir,"--write","--sha",sha,"--file",file],{encoding:"utf8",timeout:30000});
+  assert.equal(r.status,1,r.stdout);assert.match(r.stderr,/projection is not valid/);
+  assert.equal(readFileSync(file,"utf8"),"before");
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test("a site build URL on another origin than the controller's is refused",()=>{
+ for(const build of ["https://evil.example/api/build","https://www.opentamin.com/api/build","http://opentamin.com/api/build"])
+  assert.throws(()=>releaseWorkers({...RELEASE,workers:RELEASE.workers.map(w=>w.build?{...w,build}:w)},readFixture),/site build URL .* is not on https:\/\/opentamin\.com/,build);
+});
+test("the controller tests run when the handoff workflow changes",()=>{
+ assert.match(readFileSync(new URL("../.github/workflows/opentamin-controller-test.yml",import.meta.url),"utf8"),/\n      - \.github\/workflows\/release-handoff\.yml\n/);
+});

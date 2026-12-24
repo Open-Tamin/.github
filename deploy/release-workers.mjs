@@ -126,7 +126,9 @@ export function releaseWorkers(releaseDoc,readConfig){
   const roots=entries.filter(e=>e.build);
   if(roots.length!==1)deny("release.json must declare exactly one site Worker with a build URL");
   for(const b of releaseDoc.buckets||[])prefixed("bucket",b?.name);
-  const root=roots[0],names=new Set(),paths=new Set(),roles=new Set();
+  const root=roots[0];
+  if(new URL(root.build).origin!==CONTROLLER.origin)deny("the site build URL "+root.build+" is not on "+CONTROLLER.origin);
+  const names=new Set(),paths=new Set(),roles=new Set();
   return [...entries.filter(e=>e!==root),root].map(e=>{
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);

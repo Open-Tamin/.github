@@ -8,6 +8,7 @@ on:
       - deploy/**
       - .github/workflows/opentamin-live-preflight.yml
       - .github/workflows/opentamin-controller-test.yml
+      - .github/workflows/release-handoff.yml
 permissions:
   contents: read
 concurrency:

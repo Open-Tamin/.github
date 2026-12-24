@@ -34,7 +34,9 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   if(process.argv.includes("--write")){
     const sha=arg("sha")??JSON.parse(readFileSync(join(dir,"release-build.json"),"utf8")).source_sha;
     if(!/^[a-f0-9]{40}$/.test(sha||""))throw Error("missing source sha");
-    writeFileSync(file,render(projection(workers,sha)));
+    const doc=projection(workers,sha);
+    try{ projectedWorkers(doc,CONTROLLER.origin); }catch(e){ console.error(e.message); process.exit(1); } // never write what the loader refuses
+    writeFileSync(file,render(doc));
     console.log("release set written",sha,workers.length);
   }else{
     let sha=null;
