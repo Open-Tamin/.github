@@ -7,6 +7,9 @@ on:
       - deploy/opentamin.json
       - deploy/inventory.mjs
       - deploy/opentamin.mjs
+      - deploy/release-workers.mjs
+      - deploy/release-set.mjs
+      - deploy/opentamin.release-set.json
       - .github/workflows/opentamin-live-preflight.yml
   workflow_dispatch:
 permissions:

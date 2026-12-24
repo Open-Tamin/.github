@@ -8,13 +8,6 @@
   "origin": "https://opentamin.com",
   "monitorOrigin": "https://opentamin-monitor.tcommerce.workers.dev",
   "contract": "release.json",
-  "workers": [
-    "opentamin-mail-sender",
-    "opentamin-comms-engine",
-    "opentamin-monitor",
-    "opentamin-kish-review",
-    "opentamin-web"
-  ],
   "smoke": [
     {
       "id": "root",
@@ -139,13 +132,6 @@
       "path": "/fonts/Vazirmatn-Bold.ttf",
       "status": 200
     }
-  ],
-  "wranglers": [
-    "workers/mail-sender/wrangler.toml",
-    "workers/comms-engine/wrangler.toml",
-    "workers/monitor/wrangler.toml",
-    "workers/kish-review/wrangler.toml",
-    "wrangler.toml"
   ],
   "protectedSurfaces": [
     {
