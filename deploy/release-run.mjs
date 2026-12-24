@@ -46,20 +46,28 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
   const activate=(w,id,why)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why]);
+  const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff];
+  const versionId=out=>/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
+  const prepare=w=>{
+    const out=wr(["versions","upload",...upload(w)]);
+    prepared[w.name]=versionId(out)??deny("no version id for "+w.name+"\n"+out.slice(-800));
+    evidence.prepared={...prepared}; save();
+  };
+  // A Worker that does not exist has no version to prepare (and Durable Object migrations cannot be uploaded): it is deployed.
+  const create=w=>{
+    deployed.push(w.name); evidence.left_deployed=[...deployed]; save();
+    const out=wr(["deploy",...upload(w)]);
+    step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
+  };
+  // One that can serve or run by itself waits for the migrations; a dependent's upload needs it to exist, so from the first such
+  // Worker on, everything is uploaded in the activation pass instead.
+  const waits=w=>first(w)&&(w.databases.length>0||w.routes||w.crons?.length>0);
+  const split=workers.findIndex(waits),early=split<0?workers:workers.slice(0,split);
   let activated=false;
   evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
-    // A Worker that does not exist has no version to prepare (and Durable Object migrations cannot be uploaded): it is deployed
-    // here, in activation order, so a dependent's upload finds it.
-    for(const w of workers){
-      if(first(w)){ deployed.push(w.name); evidence.left_deployed=[...deployed]; save(); }
-      const out=wr([...(first(w)?["deploy"]:["versions","upload"]),bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff]);
-      const id=/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
-      if(first(w)){ step("first deployment "+w.name,{first_deployment:true,version:id??null}); save(); continue; }
-      if(!id)deny("no version id for "+w.name+"\n"+out.slice(-800));
-      prepared[w.name]=id;
-    }
-    evidence.prepared=prepared; step("versions prepared (inactive)",prepared); save();
+    for(const w of early)(first(w)?create:prepare)(w);
+    step("versions prepared (inactive)",prepared); save();
     // Additive migrations; the backups taken before are the restore path.
     for(const db of databases){
       const out=wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
@@ -68,7 +76,12 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     save();
     const activatedAt=Date.now(); // health counts only from a monitor run at or after this instant (Open-Tamin/.github#37)
     activated=true;
-    for(const w of versioned)activate(w,prepared[w.name],"release "+sha);
+    for(const w of workers){
+      if(waits(w)){ create(w); continue; }
+      if(first(w)){ if(!early.includes(w))create(w); continue; }
+      if(!prepared[w.name])prepare(w);
+      activate(w,prepared[w.name],"release "+sha);
+    }
     step("activated",{at:new Date(activatedAt).toISOString()});
     const result=await smoke(sha,{workers,activatedAt,priorCommits:Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]))});
     evidence.smoke=result; evidence.outcome="released"; delete evidence.left_deployed;

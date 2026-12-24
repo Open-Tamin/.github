@@ -42,8 +42,11 @@ test("an own-origin Worker without identity is recovered only on 404 or unreacha
  for(const status of [200,500])await assert.rejects(()=>inventory({origins:{[SIGNER]:status}},{recoverFirst:[SIGNER]}),/no live identity/);
 });
 
-async function run({failOn,smokeFails,rollbackFails}={}){
- const tree=services(),prior=await inventory({absent:[SIGNER],tree},{allowFirst:[SIGNER]});
+async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers}={}){
+ const tree=services();
+ for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];
+ const e=estate({absent:first,tree});
+ const prior=await priorInventory(set,{...e,allowFirst:first});
  const calls=[],saved=[],evidence={};
  const wr=args=>{
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];
@@ -51,11 +54,11 @@ async function run({failOn,smokeFails,rollbackFails}={}){
   const call=(verb+" "+name).trim();
   calls.push(call);
   if(failOn&&call.startsWith(failOn))throw Error("boom "+call);
-  if(rollbackFails&&args.includes(version+"@100%"))throw Error("cannot restore");
+  if(rollbackFails&&call===rollbackFails&&args.includes(version+"@100%"))throw Error("cannot restore");
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
  };
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
- const outcome=await rollout({workers,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
+ const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
   smoke:async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};}});
  return {outcome,calls,evidence,saved};
 }
@@ -80,9 +83,35 @@ test("every failure after a deploy leaves an outcome and what stayed deployed",a
  const back=await run({smokeFails:true});
  assert.equal(back.outcome,"rolled-back");
  assert.equal(back.calls.filter(c=>c.startsWith("versions deploy")).length,10,"five activated, five restored, the first deployment neither");
- const broken=await run({smokeFails:true,rollbackFails:true});
- assert.equal(broken.outcome,"rollback-failed");
- assert.deepEqual(broken.evidence.left_deployed,[SIGNER]);
+});
+// A first deployment that can serve or run on its own (D1, routes, custom domain, crons) waits for the migrations.
+test("a first deployment with D1, routes or crons is deployed after the migrations, in activation order",async()=>{
+ const migrations=c=>c.findLastIndex(x=>x.startsWith("migrate"));
+ const only=(name,extra)=>workers.map(w=>w.name===name?{...w,databases:[],routes:false,crons:null,...extra}:w);
+ for(const [name,set] of [["opentamin-comms-engine",workers],[MAIL,only(MAIL,{databases:[{name:"opentamin-web"}]})],[MAIL,only(MAIL,{routes:true})],[MAIL,only(MAIL,{crons:["1 * * * *"]})]]){
+  const {outcome,calls,evidence}=await run({first:[name],set});
+  assert.equal(outcome,"released",JSON.stringify(evidence));
+  const at=calls.indexOf("deploy "+name);
+  assert.ok(at>migrations(calls),name+" "+calls.join(", "));
+  const order=calls.filter((c,i)=>i>migrations(calls)&&(c==="deploy "+name||c.startsWith("versions deploy"))).map(c=>c.startsWith("deploy")?name:workers.find(w=>c.endsWith(" "+w.config)).name);
+  assert.deepEqual(order,names);
+  // a dependent is uploaded only once the Worker it binds exists
+  for(const later of names.slice(names.indexOf(name)+1))assert.ok(calls.indexOf("versions upload "+later)>at,later);
+ }
+ const signer=await run();
+ assert.ok(signer.calls.indexOf("deploy "+SIGNER)<signer.calls.findIndex(c=>c.startsWith("migrate")));
+ const failed=await run({first:["opentamin-comms-engine"],failOn:"migrate"});
+ assert.ok(!failed.calls.includes("deploy opentamin-comms-engine"),"nothing serves before its migrations");
+ assert.deepEqual(failed.evidence.left_deployed,[]);
+ const later=await run({first:["opentamin-comms-engine"],smokeFails:true});
+ assert.deepEqual(later.evidence.left_deployed,["opentamin-comms-engine"]);
+ assert.equal(later.outcome,"rolled-back");
+});
+test("a failed restore is reported and the other restores continue",async()=>{
+ const r=await run({smokeFails:true,rollbackFails:"versions deploy "+cfg("opentamin-comms-engine")});
+ assert.equal(r.outcome,"rollback-failed");
+ assert.deepEqual(r.evidence.unrestored.map(u=>[u.worker,u.version,u.error]),[["opentamin-comms-engine",version,"cannot restore"]]);
+ assert.equal(r.calls.filter(c=>c==="versions deploy "+cfg("opentamin-web")).length,2,"restored after the failure");
 });
 test("convergence treats an unreachable first deployment as absent until it answers",async()=>{
  const prior=Object.fromEntries(names.map(n=>[n,n===SIGNER?null:old]));let ms=0;
