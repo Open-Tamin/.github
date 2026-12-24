@@ -118,7 +118,7 @@ export async function awaitReleaseIdentity(sourceCommit,priorCommits,fetcher=fet
  const start=clock();let consecutive=0;
  for(let i=0;i<=Math.ceil(max_ms/interval_ms);i++){
   if(clock()-start>max_ms)break;
-  const [web,own]=await Promise.all([readUrl(CONFIG.origin+"/api/build",fetcher),readOwn(workers,base=>readUrl(base+"/api/build",fetcher))]);
+  const [web,own]=await Promise.all([readUrl(CONFIG.origin+"/api/build",fetcher),readOwn(workers,base=>readUrl(base+"/api/build",fetcher).catch(()=>({status:null,json:null})))]);
   const identity=releaseIdentity(web,own,workers);
   for(const {name} of workers)if(![sourceCommit,priorCommits[name]].includes(identity.commits[name]))deny("unexpected runtime identity "+name);
   consecutive=identity.unified&&identity.commits[identity.site]===sourceCommit?consecutive+1:0;

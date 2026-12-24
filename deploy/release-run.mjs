@@ -1,0 +1,92 @@
+// The release runner's decisions: what each Worker can return to, and the prepare, migrate, activate, smoke, rollback order.
+// Cloudflare, wrangler and the live site are injected; a runner only wires them.
+import {assertDeclared,priorDeployment} from "./release-workers.mjs";
+
+const HEX40=/^[a-f0-9]{40}$/;
+const deny=message=>{ throw Error("T=0 DENIED: "+message); };
+
+/** Per Worker: {first_deployment:true,version:null,commit:null} or {version,commit}; commit null only for a recovered first deployment. */
+export async function priorInventory(workers,{live,getDeployments,readOrigin,allowFirst=[],recoverFirst=[]}){
+  const declared=workers.map(w=>w.name);
+  for(const n of [...allowFirst,...recoverFirst])if(!declared.includes(n))deny("Worker not declared in release.json: "+n);
+  const prior={};
+  for(const w of workers){
+    const dep=await priorDeployment(w,getDeployments);
+    const commit=live.identity.commits[w.name];
+    if(dep.first_deployment){
+      if(commit!==null)deny("a Worker that does not exist answers an identity: "+w.name);
+      // A renamed Worker must not silently become a new one with the old one's data, routes or schedule.
+      if((w.databases.length||w.routes||w.crons?.length)&&!allowFirst.includes(w.name))
+        deny(w.name+" does not exist and binds D1 or declares routes or crons: a first deployment needs --allow-first "+w.name);
+      prior[w.name]={first_deployment:true,version:null,commit:null};
+      continue;
+    }
+    if(HEX40.test(commit||"")){ prior[w.name]={version:dep.version,commit}; continue; }
+    // Left by an earlier first deployment whose release did not complete: it exists but nothing shows its identity.
+    let unseen=false;
+    if(w.first_deployment_possible&&w.behind)
+      unseen=live.build?.status===200&&!!live.build.json?.services&&!Object.hasOwn(live.build.json.services,w.behind.role);
+    else if(w.first_deployment_possible){
+      const status=await readOrigin(w.origin);
+      if(status===404||status===null){
+        if(!recoverFirst.includes(w.name))deny("no live identity "+w.name+" at its origin: if an earlier first deployment left it, pass --recover-first "+w.name);
+        unseen=true;
+      }
+    }
+    if(!unseen)deny("no live identity "+w.name);
+    prior[w.name]={version:dep.version,commit:null};
+  }
+  return prior;
+}
+
+/** Writes evidence.outcome on every path; after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
+export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save}){
+  assertDeclared(workers,Object.keys(prior));
+  const first=w=>prior[w.name].first_deployment===true;
+  const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
+  const activate=(w,id,why)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why]);
+  let activated=false;
+  evidence.first_deployment=workers.filter(first).map(w=>w.name);
+  try{
+    // A Worker that does not exist has no version to prepare (and Durable Object migrations cannot be uploaded): it is deployed
+    // here, in activation order, so a dependent's upload finds it.
+    for(const w of workers){
+      if(first(w)){ deployed.push(w.name); evidence.left_deployed=[...deployed]; save(); }
+      const out=wr([...(first(w)?["deploy"]:["versions","upload"]),bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff]);
+      const id=/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
+      if(first(w)){ step("first deployment "+w.name,{first_deployment:true,version:id??null}); save(); continue; }
+      if(!id)deny("no version id for "+w.name+"\n"+out.slice(-800));
+      prepared[w.name]=id;
+    }
+    evidence.prepared=prepared; step("versions prepared (inactive)",prepared); save();
+    // Additive migrations; the backups taken before are the restore path.
+    for(const db of databases){
+      const out=wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
+      step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
+    }
+    save();
+    const activatedAt=Date.now(); // health counts only from a monitor run at or after this instant (Open-Tamin/.github#37)
+    activated=true;
+    for(const w of versioned)activate(w,prepared[w.name],"release "+sha);
+    step("activated",{at:new Date(activatedAt).toISOString()});
+    const result=await smoke(sha,{workers,activatedAt,priorCommits:Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]))});
+    evidence.smoke=result; evidence.outcome="released"; delete evidence.left_deployed;
+    step("converged and smoke passed",{identity:result.identity,observations:result.convergence?.observations,monitorRun:result.health?.monitorRun});
+  }catch(e){
+    evidence.failure=String(e.message||e);
+    evidence.left_deployed=deployed;
+    evidence.outcome="failed-before-activation";
+    if(activated){
+      const unrestored=[];
+      for(const w of versioned){
+        try{ activate(w,prior[w.name].version,"rollback from "+sha+": "+evidence.failure.slice(0,80)); }
+        catch(err){ unrestored.push({worker:w.name,version:prior[w.name].version,error:String(err.message||err)}); }
+      }
+      evidence.outcome=unrestored.length?"rollback-failed":"rolled-back";
+      if(unrestored.length)evidence.unrestored=unrestored;
+    }
+    step(evidence.outcome,{failure:evidence.failure,left_deployed:deployed});
+  }
+  save();
+  return evidence.outcome;
+}
