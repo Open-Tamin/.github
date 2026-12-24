@@ -15,15 +15,35 @@ function inside(dir,path){
 }
 
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
-// The few facts read from a wrangler.toml: its top-level name and its [[d1_databases]].
-function readToml(text){
-  const value=(block,key)=>new RegExp("^"+key+'[ \\t]*=[ \\t]*"([^"]*)"',"m").exec(block)?.[1];
-  const top=text.split(/^[ \t]*\[/m)[0];
-  const databases=text.split(/^[ \t]*\[\[d1_databases\]\][^\n]*$/m).slice(1).map(rest=>{
-    const block=rest.split(/^[ \t]*\[/m)[0];
-    return {name:value(block,"database_name"),migrations_dir:value(block,"migrations_dir")??"migrations"};
-  });
-  return {name:value(top,"name"),databases};
+// The few facts read from a wrangler.toml: name, [[d1_databases]], whether it declares routes, and its crons. This repository has
+// no TOML parser dependency, so every form this reader would miss is refused, never ignored.
+function readToml(text,where){
+  const refuse=what=>deny("unsupported TOML form in "+where+": "+what);
+  if(/"""|\'\'\'/.test(text))refuse("multi-line string");
+  const plain=text.split("\n").map(line=>/^((?:[^"'#]|"(?:\\.|[^"\\])*"|'[^']*')*)/.exec(line)[1].trimEnd()).join("\n");
+  const headers=[...plain.matchAll(/^[ \t]*(\[\[?[^\]=,]*\]\]?)[ \t]*$/gm)].map(m=>m[1]);
+  for(const h of headers){
+    if(!/^\[\[?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\]\]?$/.test(h))refuse(h);
+    if(/^\[\[?env[.\]]/.test(h))refuse("environment "+h);
+  }
+  const bad=/^[ \t]*(?:["'][^\n]*?["'][ \t]*=|[A-Za-z0-9_-]+[ \t]*\.[ \t]*[A-Za-z0-9_."'-]+[ \t]*=|(?:env|d1_databases|triggers)[ \t]*=)/m.exec(plain);
+  if(bad)refuse(bad[0].trim());
+  const value=(block,key)=>{
+    const line=new RegExp("^[ \\t]*"+key+"[ \\t]*=(.*)$","m").exec(block);
+    if(!line)return undefined;
+    return /^[ \t]*"([^"\\]*)"$/.exec(line[1])?.[1]??refuse(key);
+  };
+  const tables=header=>plain.split(header).slice(1).map(rest=>rest.split(/^[ \t]*\[\[?[A-Za-z]/m)[0]);
+  const top=plain.split(/^[ \t]*\[\[?[A-Za-z]/m)[0];
+  const databases=tables(/^[ \t]*\[\[d1_databases\]\]$/m).map(block=>({name:value(block,"database_name"),migrations_dir:value(block,"migrations_dir")??"migrations"}));
+  const routes=/^[ \t]*(?:routes?[ \t]*=|\[\[?routes?[\].])/m.test(plain);
+  let crons=null;
+  if(/\bcrons\b/.test(plain)){
+    const list=/^[ \t]*crons[ \t]*=[ \t]*\[([^\]]*)\]/m.exec(tables(/^[ \t]*\[triggers\]$/m)[0]??"");
+    if(!list||plain.match(/\bcrons[ \t]*=/g).length!==1||!/^\s*(?:"[^"\\]*"\s*(?:,\s*|$))*$/.test(list[1]))refuse("crons");
+    crons=[...list[1].matchAll(/"([^"]*)"/g)].map(m=>m[1]);
+  }
+  return {name:value(top,"name"),databases,routes,crons};
 }
 
 /** Every declared Worker in activation order: release.json's own order (dependencies first), the public site last. */
@@ -37,7 +57,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,databases}=readToml(readConfig(e.wrangler));
+    const {name,databases,routes,crons}=readToml(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
@@ -52,7 +72,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(!site&&!behind&&!workers_dev)deny(name+" has no way to be identified");
     if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
-    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,first_deployment_possible:!site};
+    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,routes,crons,first_deployment_possible:!site};
   });
 }
 

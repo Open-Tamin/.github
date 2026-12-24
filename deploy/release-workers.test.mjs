@@ -131,3 +131,22 @@ test("config paths, symlinks and foreign names are refused as the handoff refuse
 test("another workers.dev subdomain than the reviewed monitor origin is refused",()=>{
  for(const workers_dev of ["someoneelse","",undefined])assert.throws(()=>releaseWorkers({...RELEASE,workers_dev},readFixture),/subdomain/);
 });
+const signerWith=extra=>releaseWorkers(RELEASE,p=>p.includes("backup-signer")?extra+"\n"+CONFIGS[p]:CONFIGS[p]);
+const signerAfter=extra=>releaseWorkers(RELEASE,p=>p.includes("backup-signer")?CONFIGS[p]+"\n"+extra+"\n":CONFIGS[p]);
+test("a config with environments is refused",()=>{
+ for(const text of ["[env.production]\nname = \"x\"","[env]","[[env.production.d1_databases]]","[ env.a ]"])assert.throws(()=>signerAfter(text),/TOML form/,text);
+ assert.throws(()=>signerWith('env = { a = {} }'),/TOML form/);
+});
+test("TOML forms the reader cannot parse are refused, never ignored",()=>{
+ for(const text of ['d1_databases = [{ binding = "DB", database_name = "x" }]','"d1_databases" = []','triggers = { crons = ["* * * * *"] }','triggers.crons = ["* * * * *"]','vars = """\nx\n"""'])
+  assert.throws(()=>signerWith(text),/TOML form/,text);
+ for(const text of ["[[ d1_databases ]]\ndatabase_name = \"x\"",'[["d1_databases"]]\ndatabase_name = "x"',"[[d1_databases]]\ndatabase_name = \"x\"\nmigrations_dir = 'm'","[triggers]\ncrons = ['* * * * *']"])
+  assert.throws(()=>signerAfter(text),/TOML form/,text);
+});
+test("routes and crons are read in the inline-array forms the platform uses",()=>{
+ assert.equal(workers[0].routes,false);assert.deepEqual(workers[0].crons,null);
+ assert.equal(signerWith('routes = [\n  { pattern = "x.opentamin.com", custom_domain = true },\n]')[0].routes,true);
+ for(const text of ["[[routes]]\npattern = \"x\"",'[route]\npattern = "x"'])assert.equal(signerAfter(text)[0].routes,true,text);
+ assert.deepEqual(signerAfter('[triggers]\n# hourly\ncrons = [\n  "17 * * * *", # one\n  "*/15 * * * *",\n]')[0].crons,["17 * * * *","*/15 * * * *"]);
+ assert.deepEqual(signerAfter("[triggers]\ncrons = []")[0].crons,[]);
+});
