@@ -2,7 +2,10 @@
 // No Worker or database list is written by hand in this repository or in a release runner. Read-only: no network, no writes.
 import {readFileSync,readdirSync,realpathSync} from "node:fs";
 import {join} from "node:path";
-const PROJECT=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8")).project;
+const CONTROLLER=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
+const PROJECT=CONTROLLER.project;
+// workers.dev origins are only ever this account's: the subdomain of the reviewed monitor origin.
+const SUBDOMAIN=new URL(CONTROLLER.monitorOrigin).hostname.split(".")[1];
 // The same relative-path pattern the handoff accepts (.github/workflows/release-handoff.yml).
 const CONFIG_PATH=/^(?:workers\/[a-z0-9-]+\/)?wrangler\.toml$/;
 // A file of the capsule itself: no symlink anywhere below its root.
@@ -47,7 +50,7 @@ export function releaseWorkers(releaseDoc,readConfig){
       roles.add(behind.role);
     }
     if(!site&&!behind&&!workers_dev)deny(name+" has no way to be identified");
-    if(!site&&!behind&&!/^[a-z0-9-]+$/.test(releaseDoc.workers_dev||""))deny("release.json names no workers.dev subdomain");
+    if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
     return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,first_deployment_possible:!site};
   });

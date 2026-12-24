@@ -128,3 +128,6 @@ test("config paths, symlinks and foreign names are refused as the handoff refuse
   assert.throws(()=>releaseBundles(dir,workers),/symlink/);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+test("another workers.dev subdomain than the reviewed monitor origin is refused",()=>{
+ for(const workers_dev of ["someoneelse","",undefined])assert.throws(()=>releaseWorkers({...RELEASE,workers_dev},readFixture),/subdomain/);
+});
