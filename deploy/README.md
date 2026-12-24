@@ -113,6 +113,10 @@ One supported release only: exact current canonical main across every declared W
 
 The existing owner-side GitHub App reader can supply the read-only `inspectReleaseSource` predicate. It checks the actual merged main, successful exact main CI and both jobs, exact handoff attempt and pinned attestor, nonexpired private artifact metadata, and a final main/attempt readback. Its output is evidence only: even success never grants admission or production mutation. Missing owner-side reader or protected execution remains a hard commissioning blocker. No new credential or writer is provisioned. The ZIP digest is not the inner attested payload digest.
 
+## A release build is requested, never implied by a merge — 2026-12-24
+
+The caller started this handoff on every merge to main. A merge that nobody releases has no approval row, so its attest job waited its whole window (about eight minutes) and ended red, and GitHub mailed a failure although nothing was wrong. The caller now starts it only by `workflow_dispatch` on main, when a release is wanted. `source_evidence.handoff_event` names that event and `inspectReleaseSource` refuses a handoff run started by anything else; the main CI run must still be the merge's own `push` run. Nothing else is relaxed: the run is bound to main's exact commit, its passing CI, the pinned attestor and the independent approval, which names the run id and attempt. A dispatched run that is not approved still fails, and that red is real.
+
 ## Every required landing link is opened — 2026-12-19
 
 The smoke required the landing to carry `/workspace/` and never opened it, so a release whose workspace answered 1101 (HTTP 500) passed with every Worker on the tested SHA. The smoke now opens every link the root must carry: the anonymous customer entry must answer its declared sign-in (`customer_acceptance.anonymous_entry`: status, content type and marker), and every other required link must answer 2xx. A present but broken link is a failed release, and the rollback path applies. Proven by `deploy/opentamin.test.mjs` (a 500 behind each required link, an entry without its sign-in, an entry that answers 200).
