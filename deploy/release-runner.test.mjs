@@ -1,10 +1,10 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {recorded,parseFlags,retrying,runChild} from "./release-run.mjs";
+import {join,dirname} from "node:path";
+import {recorded,parseFlags,retrying,runChild,requireSourceEvidence,githubReader,resolveTool} from "./release-run.mjs";
 
 const record=async(evidence,body,signal)=>{const saved=[];await recorded({evidence,signal,save:()=>saved.push(structuredClone(evidence))},body);return saved.at(-1);};
 test("a failure in any step writes an outcome and what stayed deployed",async()=>{
@@ -39,6 +39,8 @@ await recorded({evidence,signal:stop.signal,save:()=>writeFileSync(${JSON.string
 });
 test("unknown, repeated, valueless and missing flags are refused",()=>{
  const spec={values:["sha"],repeated:["allow-first"],switches:["verify-only"]};
+ assert.deepEqual(parseFlags(["--sha","x"],{...spec,optional:["controller"]}),{sha:"x","allow-first":[]});
+ assert.equal(parseFlags(["--sha","x","--controller","/c"],{...spec,optional:["controller"]}).controller,"/c");
  assert.deepEqual(parseFlags(["--sha","x","--allow-first","a","--allow-first","b","--verify-only"],spec),{sha:"x","allow-first":["a","b"],"verify-only":true});
  for(const [argv,message] of [[["--sha","x","--verify-onyl"],/unknown argument --verify-onyl/],[["--sha","x","stray"],/unknown argument stray/],
   [["--sha","x","--sha","y"],/repeated --sha/],[["--sha"],/missing value/],[["--sha","--verify-only"],/missing value/],[[],/missing --sha/]])
@@ -111,4 +113,31 @@ test("the wait itself is aborted, not sat out",async()=>{
  const stop=new AbortController(),started=Date.now();setTimeout(()=>stop.abort("SIGINT"),20);
  await assert.rejects(()=>retrying(async()=>{throw Object.assign(Error("limited"),{stderr:"code: 971 wait 4 seconds"});},{signal:stop.signal})(["x"]),/interrupted by SIGINT/);
  assert.ok(Date.now()-started<3000,"waited it out");
+});
+test("only verified source evidence for this sha, attempt and controller releases",()=>{
+ const good={sourceEvidenceOk:true,sourceSha:"a".repeat(40),runAttempt:2,controllerSha:"c".repeat(40)},want={sha:good.sourceSha,attempt:"2",controller:good.controllerSha};
+ requireSourceEvidence(good,want);
+ requireSourceEvidence(good,{sha:want.sha,attempt:want.attempt});
+ assert.throws(()=>requireSourceEvidence({...good,sourceEvidenceOk:false,blocker:"ATTESTOR_UNVERIFIED"},want),/not verified: ATTESTOR_UNVERIFIED/);
+ for(const change of [{sourceEvidenceOk:"yes"},{sourceSha:"b".repeat(40)},{runAttempt:1},{controllerSha:"d".repeat(40)}])assert.throws(()=>requireSourceEvidence({...good,...change},want),/not verified/,JSON.stringify(change));
+});
+test("the evidence reader asks GitHub only, and fails on any error answer",async()=>{
+ const asked=[],get=githubReader(async(url,init)=>{asked.push([url,init.headers.authorization]);return url.endsWith("/no")?new Response("",{status:404}):Response.json({ok:1});},"t0");
+ assert.deepEqual(await get("/repos/o/r"),{ok:1});
+ await assert.rejects(()=>get("/no"),/GitHub 404/);
+ assert.deepEqual(asked[0],["https://api.github.com/repos/o/r","Bearer t0"]);
+ await assert.rejects(()=>get("@evil.example/x"),/path/);
+});
+test("a platform tool comes from the attested capsule when it is there, and is recorded either way",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"tools-"));
+ try{
+  const put=(path,text)=>{mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);return join(dir,path);};
+  const outside=put("platform/pkg/bin/tool.js","outside");put("platform/pkg/package.json",'{"version":"1.2.3"}');
+  put("capsule/kit/run.js","inside");
+  const pick=files=>resolveTool({capsuleDir:join(dir,"capsule"),files,relative:"kit/run.js",fallback:outside});
+  assert.deepEqual([pick({"kit/run.js":{}}).from,pick({"kit/run.js":{}}).path],["capsule",join(dir,"capsule","kit/run.js")]);
+  const other=pick({}); // present but not in the manifest: not attested
+  assert.deepEqual([other.from,other.path,other.version],["local",outside,"1.2.3"]);
+  assert.match(other.sha256,/^[0-9a-f]{64}$/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });

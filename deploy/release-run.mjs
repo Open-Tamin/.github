@@ -1,6 +1,9 @@
 // The release runner's decisions: what each Worker can return to, and the prepare, migrate, activate, smoke, rollback order.
 // Cloudflare, wrangler and the live site are injected; a runner only wires them.
 import {spawn} from "node:child_process";
+import {createHash} from "node:crypto";
+import {existsSync,readFileSync,realpathSync} from "node:fs";
+import {dirname,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {assertDeclared,priorDeployment} from "./release-workers.mjs";
 
@@ -129,12 +132,12 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
 }
 
 /** The runner's flags; anything it does not know is refused, so a mistyped --verify-only never becomes a release. */
-export function parseFlags(argv,{values=[],repeated=[],switches=[]}){
+export function parseFlags(argv,{values=[],optional=[],repeated=[],switches=[]}){
   const out=Object.fromEntries(repeated.map(n=>[n,[]]));
   for(let i=0;i<argv.length;i++){
     const name=/^--(.+)$/.exec(argv[i])?.[1];
     if(switches.includes(name)){ out[name]=true; continue; }
-    if(!values.includes(name)&&!repeated.includes(name))deny("unknown argument "+argv[i]);
+    if(!values.includes(name)&&!optional.includes(name)&&!repeated.includes(name))deny("unknown argument "+argv[i]);
     const value=argv[++i];
     if(value===undefined||value.startsWith("--"))deny("missing value for --"+name);
     if(repeated.includes(name))out[name].push(value);
@@ -211,4 +214,30 @@ export function onSignals(stop,proc=process){
   for(const name of ["SIGINT","SIGTERM","SIGHUP"])proc.on(name,()=>stop.abort(name));
   // After a hang-up the terminal is gone; writing to it must not end the run.
   for(const stream of [proc.stdout,proc.stderr])stream?.on("error",()=>{});
+}
+
+/** A release needs verified source evidence about exactly this sha and attempt, and about the controller it runs. */
+export function requireSourceEvidence(report,{sha,attempt,controller}){
+  const wrong=report?.sourceEvidenceOk!==true?report?.blocker??"no result":report.sourceSha!==sha?"another source":
+    report.runAttempt!==Number(attempt)?"another run attempt":controller&&report.controllerSha!==controller?"controller main moved":null;
+  if(wrong)deny("source evidence is not verified: "+wrong);
+}
+
+/** The `get` that source-evidence.mjs takes: GitHub's REST API with the owner's token, which is never stored or printed. */
+export function githubReader(fetcher,token){
+  return async path=>{
+    if(!path.startsWith("/"))deny("GitHub path "+path);
+    const r=await fetcher("https://api.github.com"+path,{headers:{authorization:"Bearer "+token,accept:"application/vnd.github+json"},redirect:"error",signal:AbortSignal.timeout(30000)});
+    if(!r.ok)throw Error("GitHub "+r.status+" "+path);
+    return r.json();
+  };
+}
+
+/** A tool the runner executes: the attested capsule's copy when its manifest lists one, else the local one, recorded either way. */
+export function resolveTool({capsuleDir,files,relative,fallback}){
+  const attested=Object.hasOwn(files,relative),path=realpathSync(attested?join(capsuleDir,relative):fallback);
+  let version=null;
+  for(let dir=dirname(path);dir!==dirname(dir)&&version===null;dir=dirname(dir))
+    if(existsSync(join(dir,"package.json")))version=JSON.parse(readFileSync(join(dir,"package.json"),"utf8")).version??null;
+  return {from:attested?"capsule":"local",path,version,sha256:createHash("sha256").update(readFileSync(path)).digest("hex")};
 }
