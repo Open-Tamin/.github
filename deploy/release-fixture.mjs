@@ -7,19 +7,24 @@ export const RELEASE={workers_dev:"tcommerce",databases:[{name:"opentamin-web"},
   {wrangler:"workers/kish-review/wrangler.toml",behind:{worker:"wrangler.toml",role:"kish-review"}},
   {wrangler:"wrangler.toml",build:"https://opentamin.com/api/build"}
 ]};
-const d1=(name,dir)=>'\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "'+name+'"\nmigrations_dir = "'+dir+'"\n';
-const toml=(name,...rest)=>'# '+name+'\nname = "'+name+'"\nmain = "src/index.js"\n'+rest.join("")+'\n[observability]\nenabled = true\n';
+export const D1_IDS={"opentamin-web":"622ef5a6-14a2-467b-a57c-06a5b676e52d","opentamin-monitor":"899cb9a9-c2bd-4a36-a517-1b281461d6c9"};
+const d1=(name,dir)=>'\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "'+name+'"\ndatabase_id = "'+D1_IDS[name]+'"\nmigrations_dir = "'+dir+'"\n';
+const r2=name=>'\n[[r2_buckets]]\nbinding = "B"\nbucket_name = "'+name+'"\n';
+const toml=(name,dev,top,...rest)=>'# '+name+'\nname = "'+name+'"\nmain = "src/index.js"\ncompatibility_date = "2026-11-01"\nworkers_dev = '+dev+'\npreview_urls = false\n'+top+rest.join("")+'\n[observability]\nenabled = true\n';
 const services=(...names)=>names.map(n=>'\n[[services]]\nbinding = "S"\nservice = "opentamin-'+n+'"\n').join("");
 const durable=cls=>'\n[[durable_objects.bindings]]\nname = "X"\nclass_name = "'+cls+'"\n\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["'+cls+'"]\n';
+const flags='compatibility_flags = ["nodejs_compat"]\n';
 const routes=pattern=>'routes = [\n  { pattern = "'+pattern+'", zone_name = "opentamin.com" },\n]\n';
 const crons=c=>'\n[triggers]\ncrons = ["'+c+'"]\n';
-// Signer: a Durable Object only. Mail sender: none of D1, routes, crons, Durable Objects. The others mix D1, routes and crons.
+const mail=name=>'\n[[send_email]]\nname = "'+name+'"\nremote = true\nallowed_sender_addresses = ["noreply@opentamin.com"]\n';
+const vars='\n[vars]\nA = "1"\n';
+// Signer: a Durable Object and a bucket. Mail sender: none of D1, routes, crons, Durable Objects. The others mix them.
 export const CONFIGS={
-  "workers/backup-signer/wrangler.toml":toml("opentamin-backup-signer",durable("HeadsSigner")),
-  "workers/mail-sender/wrangler.toml":toml("opentamin-mail-sender",'\n[[send_email]]\nname = "MAIL"\n'),
-  "workers/comms-engine/wrangler.toml":toml("opentamin-comms-engine",d1("opentamin-web","../../migrations"),services("mail-sender")),
-  "workers/monitor/wrangler.toml":toml("opentamin-monitor",durable("MonitorRunner"),d1("opentamin-monitor","migrations"),d1("opentamin-web","../../migrations"),services("comms-engine"),crons("17 * * * *")),
-  "workers/kish-review/wrangler.toml":toml("opentamin-kish-review",routes("opentamin.com/kish*"),d1("opentamin-web","../../migrations")),
-  "wrangler.toml":toml("opentamin-web",routes("opentamin.com"),d1("opentamin-web","migrations"),services("comms-engine","kish-review","monitor"),crons("*/15 * * * *"))
+  "workers/backup-signer/wrangler.toml":toml("opentamin-backup-signer",true,flags,durable("HeadsSigner"),r2("opentamin-backups")),
+  "workers/mail-sender/wrangler.toml":toml("opentamin-mail-sender",false,flags,mail("MAIL")),
+  "workers/comms-engine/wrangler.toml":toml("opentamin-comms-engine",false,flags,vars,d1("opentamin-web","../../migrations"),services("mail-sender")),
+  "workers/monitor/wrangler.toml":toml("opentamin-monitor",true,flags,'\n[browser]\nbinding = "BROWSER"\n',durable("MonitorRunner"),d1("opentamin-monitor","migrations"),d1("opentamin-web","../../migrations"),r2("opentamin-seal-witness"),services("comms-engine"),vars,crons("17 * * * *")),
+  "workers/kish-review/wrangler.toml":toml("opentamin-kish-review",false,routes("opentamin.com/kish*"),d1("opentamin-web","../../migrations"),mail("KISH_MAIL")),
+  "wrangler.toml":toml("opentamin-web",false,flags+routes("opentamin.com"),'\n[assets]\ndirectory = "./site"\nrun_worker_first = ["/api/*"]\n',d1("opentamin-web","migrations"),r2("opentamin-kish-media"),services("comms-engine","kish-review","monitor"),crons("*/15 * * * *"),vars,'\n[previews.vars]\nMODE = "synthetic"\n')
 };
 export const readFixture=path=>{if(!(path in CONFIGS))throw Error("no config "+path);return CONFIGS[path];};

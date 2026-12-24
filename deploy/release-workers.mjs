@@ -99,10 +99,20 @@ export function readToml(text,where){
   return doc;
 }
 
+// Everything the platform's six configs use, and nothing else: a key that changes where or how a Worker is built or bound
+// (account_id, [build], [alias], [define], [unsafe], tsconfig and the like) is never accepted unreviewed.
+const ALLOWED={
+  top:["name","main","compatibility_date","compatibility_flags","workers_dev","preview_urls","routes"],
+  tables:["assets","browser","observability","triggers","vars","previews.vars"],
+  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations"]
+};
+
 /** The few facts a release takes from one config. */
 function workerFacts(text,where){
   const {top,tables,arrays}=readToml(text,where);
   const refuse=what=>deny("unsupported TOML form in "+where+": "+what);
+  for(const [kind,names] of [["top",Object.keys(top)],["tables",Object.keys(tables)],["arrays",Object.keys(arrays)]])
+    for(const n of names)if(!ALLOWED[kind].includes(n))deny("wrangler_key_not_allowed: "+n+" in "+where);
   const string=value=>value===undefined||typeof value==="string"?value:refuse("expected a string");
   const databases=(arrays.d1_databases??[]).map(d=>({name:string(d.database_name),migrations_dir:string(d.migrations_dir)??"migrations"}));
   const buckets=(arrays.r2_buckets??[]).map(b=>string(b.bucket_name));

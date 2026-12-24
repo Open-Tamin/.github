@@ -6,7 +6,7 @@ import {join,dirname} from "node:path";
 import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
 import {inspectRollback} from "./inventory.mjs";
 import {releaseWorkers,releaseDatabases,assertDeclared,releaseBundles,capsuleRelease,priorDeployment,readToml} from "./release-workers.mjs";
-import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
+import {RELEASE,CONFIGS,D1_IDS,readFixture} from "./release-fixture.mjs";
 
 const workers=releaseWorkers(RELEASE,readFixture),names=workers.map(w=>w.name),sha="a".repeat(40),old="b".repeat(40);
 const SIGNER="opentamin-backup-signer",signerUrl="https://"+SIGNER+".tcommerce.workers.dev/api/build";
@@ -159,9 +159,8 @@ test("forms outside the accepted subset are refused with their line number",()=>
   assert.throws(()=>signerAfter(text),/TOML form/,JSON.stringify(text));
 });
 test("a table header ends the block before it, whatever its name",()=>{
- assert.equal(signerAfter('[triggers]\n[_x]\ncrons = ["* * * * *"]')[0].crons,null);
- assert.throws(()=>signerAfter('[[d1_databases]]\nbinding = "DB"\n[_x]\ndatabase_name = "opentamin-web"'),/unnamed D1/);
- assert.equal(signerAfter('[_x]\nroutes = "a"\nname = "opentamin-decoy"')[0].name,SIGNER);
+ assert.deepEqual(readToml('[triggers]\n[_x]\ncrons = ["a"]',"x").tables,{triggers:{},_x:{crons:["a"]}});
+ assert.throws(()=>signerAfter('[[d1_databases]]\nbinding = "DB"\n[vars]\ndatabase_name = "opentamin-web"'),/unnamed D1/);
 });
 test("strings, literal strings, integers, booleans, one-line arrays and the routes form are read",()=>{
  const parsed=readToml('a = "q\\"#{" # c\nb = \'{#\'\nc = -1_000\nd = true\ne = ["x", \'y\', 2, false,] # c\n[t.u]\nk = "v"\n[[r]]\n[[r]]\nk = "w"',"x");
@@ -170,26 +169,34 @@ test("strings, literal strings, integers, booleans, one-line arrays and the rout
 });
 test("the six fixture configs parse to exactly this",()=>{
  const got=Object.fromEntries(Object.entries(CONFIGS).map(([path,text])=>[path,readToml(text,path)]));
- const db=(database_name,migrations_dir)=>({binding:"DB",database_name,migrations_dir});
- const doc=(name,{top={},tables={},arrays={}}={})=>({top:{name,main:"src/index.js",...top},tables:{...tables,observability:{enabled:true}},arrays});
+ const db=(database_name,migrations_dir)=>({binding:"DB",database_name,database_id:D1_IDS[database_name],migrations_dir});
+ const flags={compatibility_flags:["nodejs_compat"]};
+ const doc=(name,workers_dev,top={},tables={},arrays={})=>({top:{name,main:"src/index.js",compatibility_date:"2026-11-01",workers_dev,preview_urls:false,...top},tables:{...tables,observability:{enabled:true}},arrays});
  const durable=c=>({"durable_objects.bindings":[{name:"X",class_name:c}],migrations:[{tag:"v1",new_sqlite_classes:[c]}]});
- const services=(...n)=>n.map(service=>({binding:"S",service:"opentamin-"+service}));
- const route=pattern=>[{pattern,zone_name:"opentamin.com"}],cron=c=>({triggers:{crons:[c]}}),web=db("opentamin-web","../../migrations");
+ const services=(...n)=>n.map(service=>({binding:"S",service:"opentamin-"+service})),r2=bucket_name=>[{binding:"B",bucket_name}];
+ const mail=name=>[{name,remote:true,allowed_sender_addresses:["noreply@opentamin.com"]}],vars={A:"1"};
+ const route=pattern=>({routes:[{pattern,zone_name:"opentamin.com"}]}),cron=c=>({crons:[c]}),web=db("opentamin-web","../../migrations");
  assert.deepEqual(got,{
-  "workers/backup-signer/wrangler.toml":doc("opentamin-backup-signer",{arrays:durable("HeadsSigner")}),
-  "workers/mail-sender/wrangler.toml":doc("opentamin-mail-sender",{arrays:{send_email:[{name:"MAIL"}]}}),
-  "workers/comms-engine/wrangler.toml":doc("opentamin-comms-engine",{arrays:{d1_databases:[web],services:services("mail-sender")}}),
-  "workers/monitor/wrangler.toml":doc("opentamin-monitor",{tables:cron("17 * * * *"),arrays:{...durable("MonitorRunner"),d1_databases:[db("opentamin-monitor","migrations"),web],services:services("comms-engine")}}),
-  "workers/kish-review/wrangler.toml":doc("opentamin-kish-review",{top:{routes:route("opentamin.com/kish*")},arrays:{d1_databases:[web]}}),
-  "wrangler.toml":doc("opentamin-web",{top:{routes:route("opentamin.com")},tables:cron("*/15 * * * *"),arrays:{d1_databases:[db("opentamin-web","migrations")],services:services("comms-engine","kish-review","monitor")}})
+  "workers/backup-signer/wrangler.toml":doc("opentamin-backup-signer",true,flags,{},{...durable("HeadsSigner"),r2_buckets:r2("opentamin-backups")}),
+  "workers/mail-sender/wrangler.toml":doc("opentamin-mail-sender",false,flags,{},{send_email:mail("MAIL")}),
+  "workers/comms-engine/wrangler.toml":doc("opentamin-comms-engine",false,flags,{vars},{d1_databases:[web],services:services("mail-sender")}),
+  "workers/monitor/wrangler.toml":doc("opentamin-monitor",true,flags,{browser:{binding:"BROWSER"},vars,triggers:cron("17 * * * *")},{...durable("MonitorRunner"),d1_databases:[db("opentamin-monitor","migrations"),web],r2_buckets:r2("opentamin-seal-witness"),services:services("comms-engine")}),
+  "workers/kish-review/wrangler.toml":doc("opentamin-kish-review",false,route("opentamin.com/kish*"),{},{d1_databases:[web],send_email:mail("KISH_MAIL")}),
+  "wrangler.toml":doc("opentamin-web",false,{...flags,...route("opentamin.com")},{assets:{directory:"./site",run_worker_first:["/api/*"]},triggers:cron("*/15 * * * *"),vars,"previews.vars":{MODE:"synthetic"}},{d1_databases:[db("opentamin-web","migrations")],r2_buckets:r2("opentamin-kish-media"),services:services("comms-engine","kish-review","monitor")})
  });
 });
-test("routes are read in every form the platform uses",()=>{
+// Without routes of its own, the signer takes one; with them, the site's line is replaced.
+test("routes and crons are read in the forms the platform uses",()=>{
  assert.equal(workers[0].routes,false);assert.deepEqual(workers[0].crons,null);
- for(const text of ['routes = [\n  { pattern = "x.opentamin.com", custom_domain = true },\n]','routes = ["x.opentamin.com/*"]','route = "x"'])assert.equal(signerWith(text)[0].routes,true,text);
- for(const text of ["[[routes]]\npattern = \"x\"",'[route]\npattern = "x"'])assert.equal(signerAfter(text)[0].routes,true,text);
+ for(const text of ['routes = [\n  { pattern = "x.opentamin.com", custom_domain = true },\n]','routes = [{ pattern = "x" }]','routes = ["x.opentamin.com/*"]'])assert.equal(signerWith(text)[0].routes,true,text);
  assert.deepEqual(signerAfter('[triggers]\ncrons = ["17 * * * *", \'*/15 * * * *\'] # two')[0].crons,["17 * * * *","*/15 * * * *"]);
  assert.deepEqual(signerAfter("[triggers]\ncrons = []")[0].crons,[]);
+});
+test("a key or table the platform's configs do not use is refused by name",()=>{
+ const refused=name=>new RegExp("wrangler_key_not_allowed: "+name.replace(".","\\.")+" in workers/backup-signer/wrangler\\.toml");
+ for(const key of ["account_id","tsconfig","pages_build_output_dir","route","vars","workers_dev_x"])assert.throws(()=>signerWith(key+' = "x"'),refused(key),key);
+ for(const [text,name] of [["[build]","build"],["[site]","site"],["[alias]","alias"],["[define]","define"],["[unsafe]","unsafe"],["[[unsafe.bindings]]","unsafe.bindings"],["[[routes]]","routes"],["[route]","route"],["[_x]","_x"],["[durable_objects]","durable_objects"]])
+  assert.throws(()=>signerAfter(text),refused(name),text);
 });
 test("control characters, quoted keys, spaced dotted keys and unrecognised headers are refused",()=>{
  const spoof='# comment\u2028name = "opentamin-spoof"';
@@ -202,7 +209,7 @@ test("control characters, quoted keys, spaced dotted keys and unrecognised heade
 test("tabs and CRLF stay readable",()=>{
  const crlf=releaseWorkers(RELEASE,p=>CONFIGS[p].replaceAll("\n","\r\n"));
  assert.deepEqual(crlf,workers);
- assert.equal(signerWith('x\t=\t["a.b"]\t# c')[0].name,SIGNER);
+ assert.equal(releaseWorkers(RELEASE,p=>p.includes("backup-signer")?CONFIGS[p]+'[vars]\nx\t=\t["a.b"]\t# c\n':CONFIGS[p])[0].name,SIGNER);
 });
 test("D1 and bucket names carry the project's prefix",()=>{
  const patch=(path,from,to)=>p=>p===path?CONFIGS[p].replace(from,to):CONFIGS[p];
