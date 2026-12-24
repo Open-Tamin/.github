@@ -8,8 +8,8 @@ import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {inspectEstate} from "./live-preflight.mjs";
 import {CONFIG,releaseIdentity} from "./opentamin.mjs";
-import {projection,projectedWorkers} from "./release-set.mjs";
-import {releaseWorkers} from "./release-workers.mjs";
+import {projection,projectedWorkers,assertProjected} from "./release-set.mjs";
+import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
 
 const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40);
@@ -122,7 +122,7 @@ test("the controller keeps no hand-written wrangler or Worker list",()=>{
 const committed=()=>JSON.parse(readFileSync(new URL("./opentamin.release-set.json",import.meta.url),"utf8"));
 test("the committed rows are the derivation of the platform-shaped release fixture",()=>{
  const doc=committed();
- assert.deepEqual(doc,projection(releaseWorkers(RELEASE,readFixture),doc.source_sha));
+ assert.deepEqual(doc,projection(releaseWorkers(RELEASE,readFixture),doc.source_sha,releaseDatabases(RELEASE,releaseWorkers(RELEASE,readFixture))));
 });
 test("each edit of the projection is refused by the loader or the audit",async()=>{
  const load=doc=>projectedWorkers(doc,CONFIG.origin);
@@ -140,6 +140,11 @@ test("each edit of the projection is refused by the loader or the audit",async()
   "name outside the charset":d=>row(d,"mail-sender").name="opentamin-mail.sender",
   "empty role":d=>row(d,"mail-sender").role="",
   "role and origin":d=>row(d,"backup-signer").role="signer",
+  "no databases":d=>delete d.databases,
+  "database id twice":d=>d.databases[1].id=d.databases[0].id,
+  "database name twice":d=>d.databases[1].name=d.databases[0].name,
+  "database id not a uuid":d=>d.databases[0].id="x",
+  "foreign database":d=>d.databases[0].name="irof-web",
   "no source_sha":d=>delete d.source_sha,
   "short source_sha":d=>d.source_sha="da14656",
   "site row removed":d=>d.workers=d.workers.filter(w=>w.name!=="opentamin-web"),
@@ -155,7 +160,7 @@ test("each edit of the projection is refused by the loader or the audit",async()
 test("--write refuses, and leaves untouched, a file the loader would refuse",()=>{
  const dir=mkdtempSync(join(tmpdir(),"write-"));
  try{
-  for(const [path,text] of Object.entries({...CONFIGS,"release.json":JSON.stringify({...RELEASE,databases:[{name:"opentamin-web"}],workers:RELEASE.workers.filter(w=>!w.wrangler.includes("/monitor/"))}),"workers/monitor/wrangler.toml":""})){mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);}
+  for(const [path,text] of Object.entries({...CONFIGS,"release.json":JSON.stringify({...RELEASE,databases:[{name:"opentamin-web"}],workers:RELEASE.workers.filter(w=>!w.wrangler.includes("/monitor/"))}),"workers/monitor/wrangler.toml":"","wrangler.toml":CONFIGS["wrangler.toml"].replace(/\n\[\[services\]\]\nbinding = "S"\nservice = "opentamin-monitor"\n/,"")})){mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);}
   const file=join(dir,"set.json");writeFileSync(file,"before");
   const r=spawnSync(process.execPath,[fileURLToPath(new URL("./release-set.mjs",import.meta.url)),"--release",dir,"--write","--sha",sha,"--file",file],{encoding:"utf8",timeout:30000});
   assert.equal(r.status,1,r.stdout);assert.match(r.stderr,/projection is not valid/);
@@ -168,4 +173,11 @@ test("a site build URL on another origin than the controller's is refused",()=>{
 });
 test("the controller tests run when the handoff workflow changes",()=>{
  assert.match(readFileSync(new URL("../.github/workflows/opentamin-controller-test.yml",import.meta.url),"utf8"),/\n      - \.github\/workflows\/release-handoff\.yml\n/);
+});
+test("a runner refuses a source whose databases or Workers differ from the reviewed projection",()=>{
+ const workers=releaseWorkers(RELEASE,readFixture),databases=releaseDatabases(RELEASE,workers);
+ assertProjected(committed(),{workers,databases});
+ const moved=databases.map((d,i)=>i?d:{...d,id:"0".repeat(8)+d.id.slice(8)});
+ assert.throws(()=>assertProjected(committed(),{workers,databases:moved}),/differs from the reviewed projection/);
+ assert.throws(()=>assertProjected(committed(),{workers:workers.slice(1),databases}),/differs from the reviewed projection/);
 });

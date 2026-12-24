@@ -32,5 +32,15 @@
       "role": null,
       "origin": "https://opentamin.com"
     }
+  ],
+  "databases": [
+    {
+      "name": "opentamin-web",
+      "id": "622ef5a6-14a2-467b-a57c-06a5b676e52d"
+    },
+    {
+      "name": "opentamin-monitor",
+      "id": "899cb9a9-c2bd-4a36-a517-1b281461d6c9"
+    }
   ]
 }

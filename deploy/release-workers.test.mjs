@@ -40,7 +40,7 @@ test("order is release.json's with the site last, and stable",()=>{
  assert.equal(workers.at(-1).first_deployment_possible,false);
 });
 test("databases come from the configs and must equal release.json",()=>{
- assert.deepEqual(releaseDatabases(RELEASE,workers),[{name:"opentamin-web",config:"wrangler.toml"},{name:"opentamin-monitor",config:"workers/monitor/wrangler.toml"}]);
+ assert.deepEqual(releaseDatabases(RELEASE,workers),[{name:"opentamin-web",id:D1_IDS["opentamin-web"],config:"wrangler.toml"},{name:"opentamin-monitor",id:D1_IDS["opentamin-monitor"],config:"workers/monitor/wrangler.toml"}]);
  assert.throws(()=>releaseDatabases({...RELEASE,databases:[{name:"opentamin-web"}]},workers),/not declared/);
  assert.throws(()=>releaseDatabases({...RELEASE,databases:[...RELEASE.databases,{name:"x"}]},workers),/bound by no Worker/);
 });
@@ -224,9 +224,21 @@ test("unnamed D1, a foreign behind and a repeated config are refused",()=>{
   assert.throws(()=>releaseWorkers(change(1,{behind}),readFixture),/behind something other than the site/);
  assert.throws(()=>releaseWorkers(change(2,{wrangler:RELEASE.workers[1].wrangler}),readFixture),/config missing or repeated/);
 });
-test("a database's migrations belong to the config that holds them, the site's first",()=>{
- const w=(config,site,migrations_dir)=>({config,site,databases:[{name:"opentamin-web",migrations_dir}]}),doc={databases:[{name:"opentamin-web"}]};
+test("a database's migrations belong to the config whose own directory holds them, the site's first",()=>{
+ const w=(config,site,migrations_dir)=>({config,site,databases:[{name:"opentamin-web",id:"i",migrations_dir}]}),doc={databases:[{name:"opentamin-web"}]};
  const owner=(...set)=>releaseDatabases(doc,set)[0].config;
- assert.equal(owner(w("a",false,"migrations"),w("site",true,"migrations")),"site");
- assert.equal(owner(w("borrower",false,"../../migrations"),w("holder",false,"migrations"),w("site",true,"../migrations")),"holder");
+ assert.equal(owner(w("workers/a/wrangler.toml",false,"migrations"),w("wrangler.toml",true,"migrations")),"wrangler.toml");
+ // "./../../migrations" does not start with ".." and still leaves the Worker's own directory
+ assert.equal(owner(w("workers/a/wrangler.toml",false,"./../../migrations"),w("workers/b/wrangler.toml",false,"sql/../migrations"),w("wrangler.toml",true,"workers/b/migrations")),"workers/b/wrangler.toml");
+ assert.equal(owner(w("workers/a/wrangler.toml",false,"x/../../../migrations"),w("workers/b/wrangler.toml",false,"migrations")),"workers/b/wrangler.toml");
+ assert.throws(()=>owner(w("wrangler.toml",true,"../migrations")),/outside the source/);
+});
+test("one D1 name has one id and one id one name; a service binds only a released Worker",()=>{
+ const patch=(path,from,to)=>p=>{if(p!==path)return CONFIGS[p];assert.ok(CONFIGS[p].includes(from),from);return CONFIGS[p].replace(from,to);};
+ const kish="workers/kish-review/wrangler.toml",web=D1_IDS["opentamin-web"],other="0".repeat(8)+web.slice(8);
+ const release=read=>releaseDatabases(RELEASE,releaseWorkers(RELEASE,read));
+ assert.throws(()=>release(patch(kish,web,other)),/D1 opentamin-web is bound with two ids/);
+ assert.throws(()=>release(patch("workers/monitor/wrangler.toml",D1_IDS["opentamin-monitor"],web)),/D1 id .* is bound under two names/);
+ for(const bad of ['database_id = "x"',""])assert.throws(()=>release(patch(kish,'database_id = "'+web+'"',bad)),/D1 opentamin-web without a database_id/);
+ assert.throws(()=>release(patch("workers/comms-engine/wrangler.toml",'"opentamin-mail-sender"','"opentamin-ghost"')),/binds the service opentamin-ghost, which is not released/);
 });
