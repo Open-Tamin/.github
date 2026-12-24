@@ -117,3 +117,36 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   save();
   return evidence.outcome;
 }
+
+/** The runner's flags; anything it does not know is refused, so a mistyped --verify-only never becomes a release. */
+export function parseFlags(argv,{values=[],repeated=[],switches=[]}){
+  const out=Object.fromEntries(repeated.map(n=>[n,[]]));
+  for(let i=0;i<argv.length;i++){
+    const name=/^--(.+)$/.exec(argv[i])?.[1];
+    if(switches.includes(name)){ out[name]=true; continue; }
+    if(!values.includes(name)&&!repeated.includes(name))deny("unknown argument "+argv[i]);
+    const value=argv[++i];
+    if(value===undefined||value.startsWith("--"))deny("missing value for --"+name);
+    if(repeated.includes(name))out[name].push(value);
+    else if(Object.hasOwn(out,name))deny("repeated --"+name);
+    else out[name]=value;
+  }
+  for(const n of values)if(!Object.hasOwn(out,n))deny("missing --"+n);
+  return out;
+}
+
+/** The whole run of a runner: whatever step fails or is interrupted, evidence.outcome and left_deployed are written. */
+export async function recorded({evidence,save,signal},body){
+  try{ await body(); }
+  catch(e){
+    evidence.failure=String(e.message||e);
+    evidence.outcome=evidence.outcome==="released"?"failed-after-release":evidence.outcome??"failed-before-activation";
+  }finally{
+    // A signal that ended a child command is delivered only when the event loop turns.
+    await new Promise(resolve=>setImmediate(resolve));
+    if(signal?.aborted&&!["rollback-failed","released"].includes(evidence.outcome))evidence.outcome="interrupted";
+    evidence.outcome??="failed-before-activation";
+    evidence.left_deployed??=[];
+    save();
+  }
+}
