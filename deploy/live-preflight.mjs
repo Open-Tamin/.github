@@ -5,6 +5,7 @@ import {mkdirSync,writeFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {inspectCloudflare,inspectRollback,ownerCloudflareReader} from "./inventory.mjs";
+import {capsuleRelease} from "./release-workers.mjs";
 import {inspectLive,estateProblems,rollbackProblems,publicProblems,CONFIG} from "./opentamin.mjs";
 const HEX=/^[a-f0-9]{40}$/;
 const probe=async(fn)=>{try{return {status:"read",value:await fn()};}catch{return {status:"unavailable"};}};
@@ -13,9 +14,9 @@ function liveSummary(live){
  health:{status:live?.health?.status??null,ok:typeof live?.health?.json?.ok==="boolean"?live.health.json.ok:null},
  protected:Object.fromEntries((CONFIG.protectedSurfaces||[]).map(s=>{const e=live?.protected?.[s.id];return [s.id,{entryStatus:e?.entry?.status??null,hasPasswordInput:e?.entry?.hasPasswordInput===true,assets:Object.fromEntries(s.protectedAssets.map(a=>[a.id,e?.assets?.[a.id]?.status??null]))}];}))};
 }
-export async function workerSecretNames(connection){
- const {account,get}=ownerCloudflareReader(connection);
- const results=await Promise.all(CONFIG.workers.map(async worker=>{
+export async function workerSecretNames(connection,release){
+ const {account,get}=ownerCloudflareReader(connection,release);
+ const results=await Promise.all(release.workers.map(w=>w.name).map(async worker=>{
   const observation=await probe(async()=>{
    const names=await get("/accounts/"+account+"/workers/scripts/"+worker+"/secrets");
    if(!Array.isArray(names))throw Error("Worker secret inventory rejected");
@@ -52,19 +53,21 @@ export function customerCommissioning(live,bindings,expectedSourceCommit){
  blockers.push("AUTHENTICATED_ACCEPTANCE_UNOBSERVED");
  return {schema:c.schema,versionPolicy:c.version_policy,source:c.source,expectedSourceCommit:sourceObserved?expectedSourceCommit:null,exactSourceMatch,anonymousEntryOk,bindingPresent,authenticatedEvidence:c.authenticated_evidence.map(id=>({id,status:"not-observed"})),blockers,customerReady:false};
 }
-export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,expectedSourceCommit,now=()=>new Date().toISOString()}={}){
+export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,release,expectedSourceCommit,now=()=>new Date().toISOString()}={}){
  const report={schema:"opentamin.estate-audit.v4",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"native release authority, rollback and all drills not verified"],reasons:[],checks:{}};
  if(env.GITHUB_REPOSITORY!==CONFIG.owner||env.GITHUB_REF!=="refs/heads/main"){
   report.reasons.push("owner main required");return report;
  }
  const cf=cloudflare!==undefined;
  report.checks.capabilities={publicRead:true,ownerCloudflareRead:cf};
+ report.checks.releaseContract=release?{status:"read",workers:release.workers.map(w=>w.name)}:{status:"not-observed"};
+ if(!release)report.releaseBlockers.push("RELEASE_WORKER_SET_UNOBSERVED");
  const skip={status:"not-observed"};
  const [inventory,rollback,live,bindings]=await Promise.all([
-  cf?probe(()=>inspectCloudflare(cloudflare)):skip,
-  cf?probe(()=>inspectRollback(cloudflare)):skip,
-  probe(()=>inspectLive(fetcher)),
-  cf?probe(()=>workerSecretNames(cloudflare)):skip
+  cf?probe(()=>inspectCloudflare(cloudflare,release)):skip,
+  cf?probe(()=>inspectRollback(cloudflare,release)):skip,
+  probe(()=>inspectLive(fetcher,{workers:release?.workers})),
+  cf?probe(()=>workerSecretNames(cloudflare,release)):skip
  ]);
  for(const [key,item] of Object.entries({inventory,rollback,live,bindings})){
   report.checks[key]={status:item.status};
@@ -77,8 +80,8 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,ex
  report.checks.identity=live.value?.identity??{unified:false,commits:{}};
  if(!report.checks.identity.unified)report.releaseBlockers.push("WORKER_RELEASE_IDENTITY_UNVERIFIED");
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
- if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(CONFIG.workers.map(w=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
- report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value));
+ if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(release.workers.map(({name:w})=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
+ report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value,release?.workers));
  report.checks.runtimeSecrets=observedSecrets(bindings.value);
  report.checks.customerCommissioning=customerCommissioning(live.value,bindings.value,expectedSourceCommit);
  for(const row of report.checks.runtimeSecrets.rows){
@@ -94,7 +97,10 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,ex
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  let report;
- try{report=await inspectEstate();}catch{
+ try{
+  const at=process.argv.indexOf("--release");
+  report=await inspectEstate({release:at<0?undefined:capsuleRelease(process.argv[at+1])});
+ }catch{
   report={schema:"opentamin.estate-audit.v4",stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
  }
  mkdirSync("evidence",{recursive:true});

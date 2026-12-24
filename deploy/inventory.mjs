@@ -1,29 +1,38 @@
 // Read-only Cloudflare inventory: no write method, token never logged, errors fail closed.
 // Binds OpenTamin's exact Worker/D1/R2/zone before any production side effect.
 import {CONFIG,validDeployment} from "./opentamin.mjs";
+import {priorDeployment} from "./release-workers.mjs";
 const ID=/^[a-fA-F0-9]{32}$/;
 // Authentication is held by the existing owner-side Cloudflare API client, never by CI.
-function reader(connection){
+// The Worker and D1 sets are the release contract's (release-workers.mjs): without it nothing is scoped, so nothing is read.
+function expectedFor(workers=[],databases=[]){
+ return {
+  workers:[...new Set([...workers.map(w=>w.name),...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)])],
+  d1:databases.map(d=>d.name),
+  r2:["opentamin-backups","opentamin-kish-media","opentamin-seal-witness"]
+ };
+}
+function reader(connection,expected=expectedFor()){
  const account=connection?.account;
  if(!ID.test(account||"")||typeof connection?.get!=="function")throw Error("T=0 DENIED: owner Cloudflare read capability unavailable");
  return {account,get:async(path)=>{
   const base="/accounts/"+account;
-  const allowed=new Set([base+"/workers/scripts",...expected.d1.map(n=>base+"/d1/database?name="+encodeURIComponent(n)),...expected.r2.map(n=>base+"/r2/buckets/"+encodeURIComponent(n)),...CONFIG.workers.flatMap(n=>["settings","deployments","secrets"].map(k=>base+"/workers/scripts/"+encodeURIComponent(n)+"/"+k)),"/zones?name=opentamin.com&account.id="+account]);
-  const scopedVersion=CONFIG.workers.some(n=>path.startsWith(base+"/workers/scripts/"+encodeURIComponent(n)+"/versions/")&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(path.split("/").at(-1)));
+  const allowed=new Set([base+"/workers/scripts",...expected.d1.map(n=>base+"/d1/database?name="+encodeURIComponent(n)),...expected.r2.map(n=>base+"/r2/buckets/"+encodeURIComponent(n)),...expected.workers.flatMap(n=>["settings","deployments","secrets"].map(k=>base+"/workers/scripts/"+encodeURIComponent(n)+"/"+k)),"/zones?name=opentamin.com&account.id="+account]);
+  const scopedVersion=expected.workers.some(n=>path.startsWith(base+"/workers/scripts/"+encodeURIComponent(n)+"/versions/")&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(path.split("/").at(-1)));
   const scoped=allowed.has(path)||scopedVersion||/^\/zones\/[a-fA-F0-9]{32}\/workers\/routes$/.test(path);
   if(!scoped)throw Error("T=0 DENIED: Cloudflare read outside declared boundary");
   const data=await connection.get(path);
-  if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request");
+  if(data?.success!==true)throw Error("T=0 DENIED: Cloudflare inventory API rejected the request "+JSON.stringify((data?.errors||[]).map(e=>({code:e?.code}))));
   return data.result;
  }};
 }
-export {reader as ownerCloudflareReader};
-const expected={
-  workers:[...new Set([...CONFIG.workers,...(CONFIG.protectedSurfaces||[]).map(s=>s.worker)])],
-  d1:["opentamin-web","opentamin-monitor"],
-  r2:["opentamin-backups","opentamin-kish-media","opentamin-seal-witness"]
+export const ownerCloudflareReader=(connection,release)=>reader(connection,required(release));
+const required=release=>{
+ if(!release?.workers?.length||!release?.databases?.length)throw Error("T=0 DENIED: the release contract is required for an estate inventory");
+ return expectedFor(release.workers,release.databases);
 };
-export function inventoryVerdict(actual) {
+export function inventoryVerdict(actual,release) {
+ const expected=required(release);
  const missing=Object.fromEntries(Object.entries(expected).map(([key,names])=>[
    key,names.filter(name=>!(actual[key]||[]).includes(name))
  ]));
@@ -34,8 +43,9 @@ export function inventoryVerdict(actual) {
     Object.values(routeMatched).every(Boolean),
   missing,routeMatched,zoneMatched:actual.zone==="opentamin.com"};
 }
-export async function inspectCloudflare(connection) {
- const {account,get}=reader(connection);
+export async function inspectCloudflare(connection,release) {
+ const expected=required(release);
+ const {account,get}=reader(connection,expected);
  const endpoints={
   workers:"/accounts/"+account+"/workers/scripts",
   zones:"/zones?name=opentamin.com&account.id="+account
@@ -57,7 +67,7 @@ export async function inspectCloudflare(connection) {
   zone:ownedZone?"opentamin.com":null
  };
  // Store only the exact OWNED resources from the approved contract, not unrelated account inventory.
- const verdict=inventoryVerdict(actual);
+ const verdict=inventoryVerdict(actual,release);
  return {schema:"opentamin.cloudflare-inventory.v1",
     ...verdict,
     observed:Object.fromEntries(Object.entries(expected).map(([key,arr])=>[
@@ -69,14 +79,16 @@ export async function inspectCloudflare(connection) {
 }
 
 /** Exact rollback metadata, without retrieving any secret values. Only the declared Workers. */
-export async function inspectRollback(connection){
- const {account,get}=reader(connection);
- const workers=Object.fromEntries(await Promise.all(CONFIG.workers.map(async name=>{
+export async function inspectRollback(connection,release){
+ const {account,get}=reader(connection,required(release));
+ const workers=Object.fromEntries(await Promise.all(release.workers.map(async worker=>{
+   const {name}=worker;
    const base="/workers/scripts/"+encodeURIComponent(name);
    const endpoint="/accounts/"+account+base;
-   const d=await get(endpoint+"/deployments");
-   const versions=d?.deployments?.[0]?.versions;
-   const version=versions?.length===1&&versions[0].percentage===100?versions[0].version_id:null;
+   let d;
+   const prior=await priorDeployment(worker,async()=>(d=await get(endpoint+"/deployments")));
+   if(prior.first_deployment)return [name,{commit:null,version:null,first_deployment:true}];
+   const {version}=prior;
    if(!validDeployment({commit:"0".repeat(40),version}))return [name,{commit:null,version:null}];
    const v=await get(endpoint+"/versions/"+version);
    const commit=v?.resources?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
@@ -86,5 +98,5 @@ export async function inspectRollback(connection){
    if(after?.deployments?.[0]?.id!==d?.deployments?.[0]?.id||active?.length!==1||active[0].percentage!==100||active[0].version_id!==version)return [name,{commit:null,version}];
    return [name,{commit,version}];
  })));
- return {ok:CONFIG.workers.every(name=>validDeployment(workers[name])),workers};
+ return {ok:release.workers.every(({name})=>workers[name].first_deployment===true||validDeployment(workers[name])),workers};
 }

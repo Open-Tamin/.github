@@ -8,13 +8,6 @@
   "origin": "https://opentamin.com",
   "monitorOrigin": "https://opentamin-monitor.tcommerce.workers.dev",
   "contract": "release.json",
-  "workers": [
-    "opentamin-mail-sender",
-    "opentamin-comms-engine",
-    "opentamin-monitor",
-    "opentamin-kish-review",
-    "opentamin-web"
-  ],
   "smoke": [
     {
       "id": "root",

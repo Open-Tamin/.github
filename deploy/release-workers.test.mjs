@@ -1,0 +1,119 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,dirname} from "node:path";
+import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
+import {inspectRollback} from "./inventory.mjs";
+import {inspectEstate} from "./live-preflight.mjs";
+import {releaseWorkers,releaseDatabases,assertDeclared,releaseBundles,capsuleRelease,priorDeployment} from "./release-workers.mjs";
+import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
+
+const workers=releaseWorkers(RELEASE,readFixture),names=workers.map(w=>w.name),sha="a".repeat(40),old="b".repeat(40);
+const SIGNER="opentamin-backup-signer",signerUrl="https://"+SIGNER+".tcommerce.workers.dev/api/build";
+const version="12345678-1234-1234-1234-123456789012",account="c".repeat(32);
+const tree=c=>({commit:c,services:{messages:{commit:c},delivery:{commit:c},"kish-review":{commit:c}}});
+
+test("every declared Worker is released",()=>{
+ const declared=RELEASE.workers.map(w=>/^name = "([^"]+)"/m.exec(CONFIGS[w.wrangler])[1]);
+ assert.equal(declared.length,6);
+ assert.deepEqual([...names].sort(),[...declared].sort());
+ assert.equal(Object.hasOwn(CONFIG,"workers"),false,"no hand-written Worker list");
+});
+test("order is release.json's with the site last, and stable",()=>{
+ const expected=[SIGNER,"opentamin-mail-sender","opentamin-comms-engine","opentamin-monitor","opentamin-kish-review","opentamin-web"];
+ assert.deepEqual(names,expected);
+ const rootFirst={...RELEASE,workers:[RELEASE.workers.at(-1),...RELEASE.workers.slice(0,-1)]};
+ assert.deepEqual(releaseWorkers(rootFirst,readFixture).map(w=>w.name),expected);
+ const signer=workers[0];
+ assert.deepEqual([signer.config,signer.workers_dev,signer.behind,signer.first_deployment_possible],["workers/backup-signer/wrangler.toml",true,null,true]);
+ assert.equal(signer.origin+"/api/build",signerUrl);
+ assert.equal(workers.find(w=>w.name==="opentamin-monitor").origin,CONFIG.monitorOrigin);
+ assert.equal(workers.at(-1).first_deployment_possible,false);
+});
+test("databases come from the configs and must equal release.json",()=>{
+ assert.deepEqual(releaseDatabases(RELEASE,workers),[{name:"opentamin-web",config:"wrangler.toml"},{name:"opentamin-monitor",config:"workers/monitor/wrangler.toml"}]);
+ assert.throws(()=>releaseDatabases({...RELEASE,databases:[{name:"opentamin-web"}]},workers),/not declared/);
+ assert.throws(()=>releaseDatabases({...RELEASE,databases:[...RELEASE.databases,{name:"x"}]},workers),/bound by no Worker/);
+});
+test("an unidentifiable, unnamed or site-less declaration is refused",()=>{
+ const change=(i,entry)=>({...RELEASE,workers:RELEASE.workers.map((w,n)=>n===i?entry:w)});
+ assert.throws(()=>releaseWorkers(change(0,{wrangler:"workers/backup-signer/wrangler.toml"}),readFixture),/no way to be identified/);
+ assert.throws(()=>releaseWorkers(change(5,{wrangler:"wrangler.toml"}),readFixture),/exactly one site/);
+ assert.throws(()=>releaseWorkers(RELEASE,p=>p.includes("signer")?"main = \"x\"\n":CONFIGS[p]),/name missing/);
+ assert.throws(()=>releaseWorkers({...RELEASE,workers_dev:undefined},readFixture),/subdomain/);
+});
+test("a name not in release.json is refused, and so is a list that leaves one out",async()=>{
+ assert.throws(()=>assertDeclared(workers,[...names,"opentamin-ghost"]),/not declared in release.json: opentamin-ghost/);
+ assert.throws(()=>assertDeclared(workers,names.slice(1)),/missing: opentamin-backup-signer/);
+ const prior=Object.fromEntries([...names,"opentamin-ghost"].map(n=>[n,old]));
+ await assert.rejects(()=>awaitReleaseIdentity(sha,prior,fetch,{workers}),/not declared/);
+ await assert.rejects(()=>smoke(sha,fetch,{activatedAt:0}),/Worker set is required/);
+});
+test("a declared Worker without a bundle is refused; a capsule yields its release facts",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"capsule-"));
+ try{
+  const put=(path,text)=>{mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);};
+  put("release.json",JSON.stringify(RELEASE));
+  for(const [path,text] of Object.entries(CONFIGS))put(path,text);
+  for(const n of names.slice(1))put("bundles/"+n+"/index.js","");
+  assert.deepEqual(capsuleRelease(dir).workers.map(w=>w.name),names);
+  assert.throws(()=>releaseBundles(dir,workers),/declared Worker missing: opentamin-backup-signer/);
+  put("bundles/"+SIGNER+"/README.md","");
+  assert.throws(()=>releaseBundles(dir,workers),/bundle entry opentamin-backup-signer/);
+  put("bundles/"+SIGNER+"/index.js","");
+  assert.equal(releaseBundles(dir,workers)[SIGNER],join(dir,"bundles",SIGNER,"index.js"));
+  put("bundles/opentamin-ghost/index.js","");
+  assert.throws(()=>releaseBundles(dir,workers),/not declared/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test("only a Worker that does not exist is a first deployment",async()=>{
+ const absent=async()=>{throw Error('cloudflare /workers/scripts/x/deployments [{"code":10007,"message":"This Worker does not exist"}]');};
+ assert.deepEqual(await priorDeployment(workers[0],absent),{first_deployment:true});
+ await assert.rejects(()=>priorDeployment(workers.at(-1),absent),/site Worker/);
+ await assert.rejects(()=>priorDeployment(workers[0],async()=>{throw Error('[{"code":10000}]');}),/10000/);
+ await assert.rejects(()=>priorDeployment(workers[0],async()=>({deployments:[]})),/split or missing/);
+ assert.deepEqual(await priorDeployment(workers[0],async()=>({deployments:[{versions:[{version_id:version,percentage:100}]}]})),{first_deployment:false,version});
+});
+test("the signer is identified at its own origin",async()=>{
+ const asked=[];
+ const live=await inspectLive(async url=>{asked.push(url);return Response.json(tree(sha));},{workers});
+ assert.ok(asked.includes(signerUrl));
+ assert.equal(live.identity.commits[SIGNER],sha);
+ const stale=releaseIdentity({status:200,json:tree(sha)},{[SIGNER]:{status:200,json:{commit:old}},"opentamin-monitor":{status:200,json:{commit:sha}}},workers);
+ assert.equal(stale.unified,false);
+});
+test("a first deployment has no rollback version and converges from absent to the candidate",async()=>{
+ const live={build:{status:200,json:{commit:old}},identity:{site:"opentamin-web",commits:Object.fromEntries(names.map(n=>[n,n===SIGNER?null:old]))}};
+ const rows=Object.fromEntries(names.map(n=>[n,n===SIGNER?{first_deployment:true}:{commit:old,version}]));
+ assert.deepEqual(rollbackProblems(live,{ok:true,workers:rows},workers),[]);
+ delete rows[SIGNER];
+ assert.ok(rollbackProblems(live,{ok:true,workers:rows},workers).length,"never silently skipped");
+
+ const prior=Object.fromEntries(names.map(n=>[n,n===SIGNER?null:old]));let ms=0;
+ const fetcher=async url=>url===signerUrl&&ms<5000?new Response("not found",{status:404}):Response.json(tree(sha));
+ const time={workers,clock:()=>ms,sleep:async n=>{ms+=n;}};
+ assert.equal((await awaitReleaseIdentity(sha,prior,fetcher,time)).identity.commits[SIGNER],sha);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,prior,async url=>url===signerUrl?new Response("",{status:404}):Response.json(tree(sha)),time),/deadline/);
+ ms=0;await assert.rejects(()=>awaitReleaseIdentity(sha,{...prior,"opentamin-web":null},fetcher,time),/rollback identities/);
+});
+test("owner rollback inventory records a first deployment and reconciles the rest",async()=>{
+ const get=async path=>{
+  if(path.includes("/"+SIGNER+"/"))return {success:false,errors:[{code:10007}]};
+  if(path.endsWith("/deployments"))return {success:true,result:{deployments:[{id:"d",versions:[{version_id:version,percentage:100}]}]}};
+  return {success:true,result:{id:version,annotations:{"workers/commit_sha":sha},resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:sha}]}}};
+ };
+ const rollback=await inspectRollback({account,get},{workers,databases:releaseDatabases(RELEASE,workers)});
+ assert.equal(rollback.ok,true);
+ assert.deepEqual(rollback.workers[SIGNER],{commit:null,version:null,first_deployment:true});
+});
+test("public audit without the release contract says so; with it, the signer counts",async()=>{
+ const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"};
+ const fetcher=async url=>url===signerUrl?new Response("",{status:404}):Response.json({...tree(sha),ok:true});
+ const without=await inspectEstate({env,fetcher});
+ assert.equal(without.checks.releaseContract.status,"not-observed");
+ assert.ok(without.releaseBlockers.includes("RELEASE_WORKER_SET_UNOBSERVED"));
+ const withIt=await inspectEstate({env,fetcher,release:{workers,databases:releaseDatabases(RELEASE,workers)}});
+ assert.equal(withIt.checks.identity.commits[SIGNER],null);
+ assert.equal(withIt.checks.identity.unified,false);
+});

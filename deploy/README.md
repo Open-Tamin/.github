@@ -1,10 +1,31 @@
 # OpenTamin release authority
 
-One source revision governs all four Workers. The private platform release contract and its protected production environment govern deployment. This public repository supplies the Kit, read-only audit and reusable handoff. It cannot grant production authority. The installed GitHub App's API access does not give its identity to an Actions runner.
+One source revision governs every Worker the private release contract declares. The private platform release contract and its protected production environment govern deployment. This public repository supplies the Kit, read-only audit and reusable handoff. It cannot grant production authority. The installed GitHub App's API access does not give its identity to an Actions runner.
+
+## Which Workers a release covers
+
+No Worker or D1 list is written by hand here. `release-workers.mjs` reads the `workers[]` of the capsule's `release.json` and the wrangler config each entry names: activation follows that order with the site last, a Worker without `behind` is identified at `https://<name>.<workers_dev>.workers.dev/api/build`, and `bundles/` must hold exactly the declared Workers. A Worker that does not exist yet is a first deployment (`first_deployment: true`): it has no version to roll back to, and on failure it stays deployed and is reported.
+
+The public CI audit cannot read the private contract. It reports what is publicly observable (the site, the services its build response names, the monitor), says `releaseContract: not-observed`, and blocks release with `RELEASE_WORKER_SET_UNOBSERVED`; it cannot see a Worker reachable only at its own origin, such as the backup signer. An owner-side audit passes an extracted capsule: `node deploy/live-preflight.mjs --release <dir>`.
+
+```mermaid
+%% kit:diagram {"id":"opentamin.deploy.release-set","title":"The release set comes from release.json","project":"opentamin","kind":"flow","lineage":{"derives_from":[],"supersedes":[],"version":"1"},"relates_to":[],"depicts":[{"kind":"file","ref":"release set derivation","path":"deploy/release-workers.mjs"}],"reviewed":"2026-12-24"}
+flowchart TB
+  rel("Capsule: release.json workers, wrangler configs, bundles")
+  set("deploy/release-workers.mjs: Workers in order, D1 databases")
+  prior{"Does the Worker exist?"}
+  keep("Versioned: rollback version and commit recorded")
+  first("First deployment: recorded, no rollback, left deployed on failure")
+  id("Identity: site build tree for Workers behind it, own origin for the others")
+  rel --> set --> prior
+  class set accent
+  prior -->|yes| keep --> id
+  prior -->|no| first --> id
+```
 
 ## Recovery is fail-closed
 
-Use the current reviewed main SHA and successful tests. Preserve the prior deployment version and observed commit of each declared Worker. Check Web, messages and delivery through the Web build response and the independent monitor through its own build response. The inventory must agree with every observed commit, including during recovery from an inconsistent baseline. Missing or split deployments cannot serve as verified rollback inventory.
+Use the current reviewed main SHA and successful tests. Preserve the prior deployment version and observed commit of each declared Worker. Check the Workers behind the site through the site's build response and every other one (the monitor, the backup signer) through its own `/api/build`. The inventory must agree with every observed commit, including during recovery from an inconsistent baseline. Missing or split deployments cannot serve as verified rollback inventory.
 
 The public check requires one revision, healthy monitoring and protected-surface checks. The authenticated audit also needs account, binding, route and rollback evidence. Neither audit grants release permission. Post-release smoke additionally requires the tested SHA across all Workers. An older unanimous deployment does not qualify for a new release.
 

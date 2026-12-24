@@ -2,6 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {inspectEstate} from "./live-preflight.mjs";
 import {CONFIG} from "./opentamin.mjs";
+import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
+import {RELEASE,readFixture} from "./release-fixture.mjs";
+const workers=releaseWorkers(RELEASE,readFixture),release={workers,databases:releaseDatabases(RELEASE,workers)};
 const old="b".repeat(40),account="c".repeat(32),version="12345678-1234-1234-1234-123456789012";
 const secret="fixture-private-value",env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"};
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{"content-type":"application/json"}});
@@ -13,7 +16,7 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
   assert.notEqual(u.hostname,"api.github.com");
   if(u.hostname==="api.cloudflare.com"){
    let result;
-   if(p.endsWith("/workers/scripts"))result=[...CONFIG.workers,...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
+   if(p.endsWith("/workers/scripts"))result=[...workers.map(w=>w.name),...CONFIG.protectedSurfaces.map(s=>s.worker)].map(id=>({id}));
    else if(p.endsWith("/d1/database"))result=[{name:u.searchParams.get("name")}];
    else if(p.includes("/r2/buckets/"))result={name:p.split("/").at(-1)};
    else if(p.endsWith("/zones"))result=missingZone?[]:[{id:"d".repeat(32),name:"opentamin.com",account:{id:account}}];
@@ -39,7 +42,7 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
 }
 test("audit never asserts release authority even with a complete estate; no cross-repo credential or source reads",async()=>{
  const {calls,fetcher,cloudflare}=fixture();
- const report=await inspectEstate({env,fetcher,cloudflare});
+ const report=await inspectEstate({env,release,fetcher,cloudflare});
  assert.equal(report.estateOk,true,JSON.stringify(report.reasons));
  assert.equal(report.publicOk,false);
  assert.ok(report.publicReasons.includes("production monitor is not healthy"));
@@ -61,22 +64,22 @@ test("public CI has no private capability requirement and reports independent ex
  assert.ok(report.reasons.includes("Worker secret inventory unavailable opentamin-web"));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
  assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
- assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||c.url===CONFIG.monitorOrigin+"/api/build")));
+ assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
 });
 test("existing runtime binding is observed without protected secret material; no production authority",async()=>{
  const {fetcher,cloudflare}=fixture({unreadableWorker:true});
- const report=await inspectEstate({env,fetcher,cloudflare});
+ const report=await inspectEstate({env,release,fetcher,cloudflare});
  assert.equal(report.releaseAllowed,false);
  assert.equal(report.checks.runtimeSecrets.rows.find(x=>x.name==="KISH_VIDEO_PASSWORD").live,true);
  assert.equal(report.checks.bindings.workers["opentamin-monitor"].status,"unavailable");
  assert.equal("supplied" in report.checks.runtimeSecrets.rows[0],false);
  const m=fixture({missingVideoBinding:true});
- const missing=await inspectEstate({env,fetcher:m.fetcher,cloudflare:m.cloudflare});
+ const missing=await inspectEstate({env,release,fetcher:m.fetcher,cloudflare:m.cloudflare});
  assert.equal(missing.estateOk,false);assert.ok(missing.reasons.includes("required existing Worker binding absent KISH_VIDEO_PASSWORD"));
 });
 test("wrong zone and exposed asset are independent; non-owner ref makes no requests",async()=>{
  const {fetcher,calls,cloudflare}=fixture({exposed:true,missingZone:true});
- const report=await inspectEstate({env,fetcher,cloudflare});
+ const report=await inspectEstate({env,release,fetcher,cloudflare});
  assert.equal(report.estateOk,false);
  assert.ok(report.reasons.includes("Cloudflare Worker/D1/R2/zone resources not verified as OpenTamin-owned"));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
@@ -98,14 +101,14 @@ test("read-only workflow has no production runtime secret injection or obsolete 
 
 test("healthy public audit does not manufacture private estate proof or release authority",async()=>{
  const f=fixture();
- const report=await inspectEstate({env,fetcher:async(url,opts)=>new URL(url).pathname==="/api/health"?json({ok:true}):f.fetcher(url,opts)});
+ const report=await inspectEstate({env,release,fetcher:async(url,opts)=>new URL(url).pathname==="/api/health"?json({ok:true}):f.fetcher(url,opts)});
  assert.equal(report.publicOk,true);assert.equal(report.estateOk,false);assert.equal(report.releaseAllowed,false);
- assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>(new URL(c.url).origin===CONFIG.origin||c.url===CONFIG.monitorOrigin+"/api/build")));
+ assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
 });
 
 test("mixed public revisions are observable without exposing arbitrary response data",async()=>{
  const f=fixture();
- const report=await inspectEstate({env,fetcher:(url,opts)=>url===CONFIG.monitorOrigin+"/api/build"?json({commit:secret}):f.fetcher(url,opts)});
+ const report=await inspectEstate({env,release,fetcher:(url,opts)=>url===CONFIG.monitorOrigin+"/api/build"?json({commit:secret}):f.fetcher(url,opts)});
  assert.equal(report.estateOk,false);
  assert.equal(report.checks.identity.unified,false);
  assert.ok(report.releaseBlockers.includes("WORKER_RELEASE_IDENTITY_UNVERIFIED"));
@@ -119,7 +122,7 @@ test("healthy monitor cannot mask mixed release in public CI",async()=>{
   if(url===CONFIG.origin+"/api/health")return json({ok:true});
   return f.fetcher(url,opts);
  };
- const report=await inspectEstate({env,fetcher,cloudflare:f.cloudflare});
+ const report=await inspectEstate({env,release,fetcher,cloudflare:f.cloudflare});
  assert.equal(report.publicOk,false);
  assert.equal(report.estateOk,false);
  assert.ok(report.publicReasons.includes("public Worker revisions are inconsistent or unavailable"));
@@ -128,12 +131,12 @@ test("healthy monitor cannot mask mixed release in public CI",async()=>{
 
 test("customer commissioning never accepts an old or mixed release or substitutes public login for authenticated evidence",async()=>{
  const f=fixture({customerEntryReady:true,sessionBinding:true});
- const matching=await inspectEstate({env,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:old});
+ const matching=await inspectEstate({env,release,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:old});
  const c=matching.checks.customerCommissioning;
  assert.equal(c.exactSourceMatch,true);assert.equal(c.anonymousEntryOk,true);assert.equal(c.bindingPresent,true);assert.equal(matching.customerReady,false);assert.deepEqual(c.blockers,["AUTHENTICATED_ACCEPTANCE_UNOBSERVED"]);
- const stale=await inspectEstate({env,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:"a".repeat(40)});
+ const stale=await inspectEstate({env,release,fetcher:f.fetcher,cloudflare:f.cloudflare,expectedSourceCommit:"a".repeat(40)});
  assert.ok(stale.checks.customerCommissioning.blockers.includes("CANONICAL_SOURCE_NOT_LIVE"));assert.equal(stale.customerReady,false);
- const missing=fixture();const m=await inspectEstate({env,fetcher:missing.fetcher,cloudflare:missing.cloudflare});
+ const missing=fixture();const m=await inspectEstate({env,release,fetcher:missing.fetcher,cloudflare:missing.cloudflare});
  assert.ok(m.checks.customerCommissioning.blockers.includes("CANONICAL_SOURCE_UNOBSERVED"));assert.ok(m.checks.customerCommissioning.blockers.includes("SESSION_BINDING_ABSENT"));assert.ok(m.checks.customerCommissioning.blockers.includes("PASSWORDLESS_ENTRY_UNVERIFIED"));assert.equal(m.customerReady,false);
  assert.ok(f.calls.every(c=>c.method==="GET"));assert.equal(JSON.stringify(m).includes(secret),false);
 });

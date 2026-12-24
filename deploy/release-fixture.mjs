@@ -1,0 +1,20 @@
+// Test data only: the platform's release.json shape (six Workers, 2026-12) and the parts of its wrangler configs the controller reads.
+export const RELEASE={workers_dev:"tcommerce",databases:[{name:"opentamin-web"},{name:"opentamin-monitor"}],workers:[
+  {wrangler:"workers/backup-signer/wrangler.toml",workers_dev:true},
+  {wrangler:"workers/mail-sender/wrangler.toml",behind:{worker:"wrangler.toml",role:"delivery"}},
+  {wrangler:"workers/comms-engine/wrangler.toml",behind:{worker:"wrangler.toml",role:"messages"}},
+  {wrangler:"workers/monitor/wrangler.toml",workers_dev:true},
+  {wrangler:"workers/kish-review/wrangler.toml",behind:{worker:"wrangler.toml",role:"kish-review"}},
+  {wrangler:"wrangler.toml",build:"https://opentamin.com/api/build"}
+]};
+const d1=(name,dir)=>'\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "'+name+'"\nmigrations_dir = "'+dir+'"\n';
+const toml=(name,...rest)=>'# '+name+'\nname = "'+name+'"\nmain = "src/index.js"\n'+rest.join("")+'\n[observability]\nenabled = true\n';
+export const CONFIGS={
+  "workers/backup-signer/wrangler.toml":toml("opentamin-backup-signer"),
+  "workers/mail-sender/wrangler.toml":toml("opentamin-mail-sender",'\n[[send_email]]\nname = "MAIL"\n'),
+  "workers/comms-engine/wrangler.toml":toml("opentamin-comms-engine",d1("opentamin-web","../../migrations")),
+  "workers/monitor/wrangler.toml":toml("opentamin-monitor",d1("opentamin-monitor","migrations"),d1("opentamin-web","../../migrations")),
+  "workers/kish-review/wrangler.toml":toml("opentamin-kish-review",d1("opentamin-web","../../migrations")),
+  "wrangler.toml":toml("opentamin-web",d1("opentamin-web","migrations"))
+};
+export const readFixture=path=>{if(!(path in CONFIGS))throw Error("no config "+path);return CONFIGS[path];};
