@@ -59,3 +59,6 @@ test("the committed projection is six Workers, and the handoff checks it against
  assert.match(yaml,/node "\$RUNNER_TEMP\/controller\/deploy\/release-set\.mjs" --release "\$GITHUB_WORKSPACE"\n/);
  assert.doesNotMatch(yaml,/release-set\.mjs.*--write/);
 });
+test("the controller keeps no hand-written wrangler or Worker list",()=>{
+ for(const key of ["wranglers","workers"])assert.equal(Object.hasOwn(CONFIG,key),false,key);
+});

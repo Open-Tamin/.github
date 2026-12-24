@@ -133,13 +133,6 @@
       "status": 200
     }
   ],
-  "wranglers": [
-    "workers/mail-sender/wrangler.toml",
-    "workers/comms-engine/wrangler.toml",
-    "workers/monitor/wrangler.toml",
-    "workers/kish-review/wrangler.toml",
-    "wrangler.toml"
-  ],
   "protectedSurfaces": [
     {
       "id": "kish",
