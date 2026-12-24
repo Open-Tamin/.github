@@ -21,10 +21,12 @@ test("a signal during a child command records interrupted",async()=>{
   const script=join(dir,"r.mjs"),out=join(dir,"evidence.json");
   writeFileSync(script,`import {execFileSync} from "node:child_process";
 import {writeFileSync} from "node:fs";
+import {readFile} from "node:fs/promises";
 import {recorded} from ${JSON.stringify(new URL("./release-run.mjs",import.meta.url).href)};
 const stop=new AbortController(),evidence={};
 process.on("SIGINT",()=>stop.abort("SIGINT"));
 await recorded({evidence,signal:stop.signal,save:()=>writeFileSync(${JSON.stringify(out)},JSON.stringify(evidence))},async()=>{
+ await readFile(new URL(import.meta.url)); // resume from an I/O callback, as after any fetch
  execFileSync("sh",["-c","echo ready >&2; exec sleep 20"],{stdio:["ignore","pipe","inherit"]});
 });
 `);

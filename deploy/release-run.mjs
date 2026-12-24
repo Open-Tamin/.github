@@ -4,6 +4,9 @@ import {assertDeclared,priorDeployment} from "./release-workers.mjs";
 
 const HEX40=/^[a-f0-9]{40}$/;
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
+// A signal that arrived while a child command blocked the process is read in the event loop's poll phase. One setImmediate can
+// run before the next poll (when scheduled from an I/O callback), so two: the second is always past a poll.
+export const yieldToSignals=()=>new Promise(resolve=>setImmediate(()=>setImmediate(resolve)));
 
 /** Per Worker: {first_deployment:true,version:null,commit:null} or {version,commit}; commit null only for a recovered first deployment. */
 export async function priorInventory(workers,{live,getDeployments,readOrigin,allowFirst=[],recoverFirst=[]}){
@@ -52,7 +55,6 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff];
   const versionId=out=>/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
   // wrangler runs synchronously: yield before each step so that a signal is delivered, and stop there.
-  const yieldToSignals=()=>new Promise(resolve=>setImmediate(resolve));
   const proceed=async()=>{await yieldToSignals(); if(signal?.aborted)throw Error("interrupted by "+signal.reason);};
   const prepare=async w=>{
     await proceed();
@@ -148,7 +150,7 @@ export async function recorded({evidence,save,signal},body){
     evidence.outcome=evidence.outcome==="released"?"failed-after-release":evidence.outcome??"failed-before-activation";
   }finally{
     // A signal that ended a child command is delivered only when the event loop turns.
-    await new Promise(resolve=>setImmediate(resolve));
+    await yieldToSignals();
     if(signal?.aborted&&!["rollback-failed","released"].includes(evidence.outcome))evidence.outcome="interrupted";
     evidence.outcome??="failed-before-activation";
     evidence.left_deployed??=[];
