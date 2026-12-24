@@ -1,5 +1,10 @@
 // Test data only: the platform's release.json shape (six Workers, 2026-12) and the parts of its wrangler configs the controller reads.
-export const RELEASE={workers_dev:"tcommerce",databases:[{name:"opentamin-web"},{name:"opentamin-monitor"}],workers:[
+const WEB="wrangler.toml",COMMS="workers/comms-engine/wrangler.toml",MONITOR="workers/monitor/wrangler.toml";
+export const RELEASE={workers_dev:"tcommerce",
+ owner:{secret:"OPS_NOTIFY_TO",targets:[{wrangler:COMMS,name:"OPS_NOTIFY_TO"},{wrangler:WEB,name:"WORKSPACE_OWNER_ADDRESS"},{wrangler:MONITOR,name:"MONITOR_NOTIFY_TO"}]},
+ secrets:[{name:"KISH_VIDEO_PASSWORD",wrangler:WEB},{name:"COMMS_RECIPIENT_KEY",wrangler:COMMS},{name:"SIGN_IN_ADDRESS_PEPPER",wrangler:WEB},{name:"SIGN_IN_SESSION_KEY",wrangler:WEB}],
+ optional_secrets:[{name:"NOTIFICATION_EMAIL_KEY",wrangler:WEB},{name:"NOTIFICATION_EMAIL_PREVIOUS_KEY",wrangler:WEB}],
+ databases:[{name:"opentamin-web"},{name:"opentamin-monitor"}],workers:[
   {wrangler:"workers/backup-signer/wrangler.toml",workers_dev:true},
   {wrangler:"workers/mail-sender/wrangler.toml",behind:{worker:"wrangler.toml",role:"delivery"}},
   {wrangler:"workers/comms-engine/wrangler.toml",behind:{worker:"wrangler.toml",role:"messages"}},

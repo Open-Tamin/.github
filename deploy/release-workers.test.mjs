@@ -253,3 +253,24 @@ test("an inline form of anything the controller reads is refused by the key rule
  assert.throws(()=>readToml("routes = [","x"),/routes array is not closed/);
  assert.throws(()=>readToml('routes = [\n  { pattern = "a" },',"x"),/routes array is not closed/);
 });
+
+const secretsOf=doc=>Object.fromEntries(releaseWorkers(doc,readFixture).filter(w=>w.secrets?.length).map(w=>[w.name,w.secrets]));
+test("declared secret names are derived per Worker from owner targets and secrets, never from optional ones",()=>{
+ assert.deepEqual(secretsOf(RELEASE),{
+  "opentamin-comms-engine":["COMMS_RECIPIENT_KEY","OPS_NOTIFY_TO"],
+  "opentamin-monitor":["MONITOR_NOTIFY_TO"],
+  "opentamin-web":["KISH_VIDEO_PASSWORD","SIGN_IN_ADDRESS_PEPPER","SIGN_IN_SESSION_KEY","WORKSPACE_OWNER_ADDRESS"]});
+});
+test("a secret declaration that cannot be checked is refused",()=>{
+ const more=entry=>({...RELEASE,secrets:[...RELEASE.secrets,entry]});
+ for(const [doc,message] of [
+  [more({name:"A_KEY",wrangler:"workers/ghost/wrangler.toml"}),/secret A_KEY names no released Worker/],
+  [more({name:"lower",wrangler:"wrangler.toml"}),/secret declaration/],
+  [more({name:"A_KEY",wrangler:"wrangler.toml",value:"x"}),/secret declaration/],
+  [more({name:"A_KEY",wrangler:"wrangler.toml",env:"stage"}),/secret declaration/],
+  [more({name:"SIGN_IN_SESSION_KEY",wrangler:"wrangler.toml"}),/declared twice/],
+  [{...RELEASE,secrets:{}},/secret declaration/],
+  [{...RELEASE,owner:{secret:"OPS_NOTIFY_TO",targets:{}}},/secret declaration/],
+  [{...RELEASE,generated_secrets:["ADMIN_TOKEN"]},/generated_secrets/]
+ ])assert.throws(()=>releaseWorkers(doc,readFixture),message,String(message));
+});

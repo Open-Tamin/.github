@@ -1,15 +1,17 @@
-// The public projection of the private release contract's Worker set: names, build-tree roles and own origins only.
+// The public projection of the private release contract's Worker set: names, build-tree roles, own origins, D1 ids and the
+// NAMES of the required secrets (never a value).
 // Written only here (--write); without it, the release contract given by --release must derive exactly the committed file.
 //   node deploy/release-set.mjs --release <source or capsule dir> [--write [--sha <40hex>]] [--file <projection>]
 import {readFileSync,writeFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {capsuleRelease,CONTROLLER,PROJECT,SUBDOMAIN,UUID} from "./release-workers.mjs";
+import {capsuleRelease,CONTROLLER,PROJECT,SECRET_NAME,SUBDOMAIN,UUID} from "./release-workers.mjs";
 
 export const SCHEMA="opentamin.release-set.v1";
 export const FILE=fileURLToPath(new URL("./opentamin.release-set.json",import.meta.url));
 export const projection=(workers,source_sha,databases)=>({schema:SCHEMA,source_sha,workers:workers.map(w=>({name:w.name,role:w.behind?.role??null,origin:w.origin})),
-  databases:databases.map(d=>({name:d.name,id:d.id}))});
+  databases:databases.map(d=>({name:d.name,id:d.id})),
+  secrets:workers.flatMap(w=>w.secrets.map(name=>({worker:w.name,name})))});
 export const render=doc=>JSON.stringify(doc,null,2)+"\n";
 
 /** The committed projection as Worker entries, refused unless every row is one this controller could have derived. */
@@ -24,11 +26,13 @@ export function projectedWorkers(doc,siteOrigin){
   if(doc?.schema!==SCHEMA||!/^[a-f0-9]{40}$/.test(doc.source_sha||"")||!Array.isArray(rows)||!rows.every(row)||
      !unique(rows.map(w=>w.name))||!unique(rows.map(w=>w.role).filter(r=>r!==null))||!unique(rows.map(w=>w.origin).filter(o=>o!==null))||
      rows.filter(w=>w.origin===siteOrigin).length!==1||!rows.some(w=>w.origin===CONTROLLER.monitorOrigin))deny();
+  const secret=s=>s&&Object.keys(s).sort().join()==="name,worker"&&SECRET_NAME.test(s.name)&&rows.some(w=>w.name===s.worker);
+  if(!Array.isArray(doc.secrets)||!doc.secrets.every(secret)||!unique(doc.secrets.map(s=>s.worker+"/"+s.name)))deny();
   return rows.map(w=>({name:w.name,origin:w.origin,site:w.origin===siteOrigin,behind:w.role===null?null:{role:w.role}}));
 }
 /** For a runner: the capsule's Workers and databases (with their ids) are exactly the reviewed ones. */
 export function assertProjected(doc,{workers,databases}){
-  if(render(projection(workers,doc?.source_sha,databases))!==render(doc))throw Error("T=0 DENIED: this source differs from the reviewed projection (Workers, or a D1 id)");
+  if(render(projection(workers,doc?.source_sha,databases))!==render(doc))throw Error("T=0 DENIED: this source differs from the reviewed projection (Workers, a D1 id, or a declared secret)");
 }
 function deny(){throw Error("T=0 DENIED: release set projection is not valid");}
 
