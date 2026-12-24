@@ -8,20 +8,7 @@ No Worker or D1 list is written by hand here. `release-workers.mjs` reads the `w
 
 The public CI audit cannot read the private contract. It uses `opentamin.release-set.json`, a generated projection (name, build-response role, own origin), and fails unless every entry answers with one commit. Only `node deploy/release-set.mjs --release <dir> --write` writes it. The release handoff runs the same script without `--write` on the exact source and fails when the committed projection differs, so a change to the Worker set is regenerated and reviewed here, and the platform's handoff pin moved, before it can be released.
 
-```mermaid
-%% kit:diagram {"id":"opentamin.deploy.release-set","title":"The release set comes from release.json","project":"opentamin","kind":"flow","lineage":{"derives_from":[],"supersedes":[],"version":"1"},"relates_to":[],"depicts":[{"kind":"file","ref":"release set derivation","path":"deploy/release-workers.mjs"}],"reviewed":"2026-12-24"}
-flowchart TB
-  rel("Capsule: release.json workers, wrangler configs, bundles")
-  set("deploy/release-workers.mjs: Workers in order, D1 databases")
-  prior{"Does the Worker exist?"}
-  keep("Versioned: rollback version and commit recorded")
-  first("First deployment: recorded, no rollback, left deployed on failure")
-  id("Identity: site build tree for Workers behind it, own origin for the others")
-  rel --> set --> prior
-  class set accent
-  prior -->|yes| keep --> id
-  prior -->|no| first --> id
-```
+The release flow is drawn in the platform's committed diagram `opentamin.release.central` (Open-Tamin/platform `docs/ARCHITECTURE.md`); this repository keeps no diagrams of its own.
 
 ## Recovery is fail-closed
 
