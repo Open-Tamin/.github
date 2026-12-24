@@ -29,6 +29,11 @@ test("post-production smoke binds all declared routes to exact tested SHA",async
  assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.length);
  assert.equal(doc.responses["kish-unauth"].status,200);
 });
+test("an unreachable declared origin fails smoke by the Worker's name",async()=>{
+ const signer=workers.find(w=>w.origin&&!w.site&&w.name.endsWith("backup-signer"));
+ await assert.rejects(()=>smoke(sha,async url=>{if(url===signer.origin+"/api/build")throw Error("getaddrinfo ENOTFOUND");return mocked(url);},{workers,activatedAt:0}),
+  e=>e.message==="T=0 DENIED: all declared Workers must serve the tested source HEAD: "+signer.name+" unreachable at "+signer.origin);
+});
 test("smoke denies an unverifiable build",async()=>{
  await assert.rejects(()=>smoke("b".repeat(40),mocked,{workers,activatedAt:0}),/T=0 DENIED/);
 });

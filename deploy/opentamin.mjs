@@ -32,9 +32,13 @@ export function releaseIdentity(build,own={},workers=PROJECTED){
   return {commits,unified,site};
 }
 const ownOrigins=workers=>Object.fromEntries(workers.filter(w=>!w.site&&!w.behind).map(w=>[w.name,w.origin]));
+// An own origin that cannot be reached is a failed identity of that Worker, recorded by name rather than thrown.
 async function readOwn(workers,read){
-  return Object.fromEntries(await Promise.all(Object.entries(ownOrigins(workers)).map(async([name,origin])=>[name,await read(origin)])));
+  return Object.fromEntries(await Promise.all(Object.entries(ownOrigins(workers)).map(async([name,origin])=>{
+    try{return [name,await read(origin)];}catch{return [name,{status:null,json:null,unreachable:origin}];}
+  })));
 }
+const unreachable=own=>Object.entries(own).filter(([,r])=>r.unreachable).map(([name,r])=>name+" unreachable at "+r.unreachable);
 const needWorkers=workers=>{if(!Array.isArray(workers)||!workers.length)deny("the release contract's Worker set is required");};
 export async function inspectLive(fetcher=fetch,{workers=PROJECTED}={}) {
   const origin=CONFIG.origin;
@@ -120,9 +124,9 @@ export async function awaitReleaseIdentity(sourceCommit,priorCommits,fetcher=fet
  const start=clock();let consecutive=0;
  for(let i=0;i<=Math.ceil(max_ms/interval_ms);i++){
   if(clock()-start>max_ms)break;
-  const [web,own]=await Promise.all([readUrl(CONFIG.origin+"/api/build",fetcher),readOwn(workers,base=>readUrl(base+"/api/build",fetcher).catch(()=>({status:null,json:null})))]);
+  const [web,own]=await Promise.all([readUrl(CONFIG.origin+"/api/build",fetcher),readOwn(workers,base=>readUrl(base+"/api/build",fetcher))]);
   const identity=releaseIdentity(web,own,workers);
-  for(const {name} of workers)if(![sourceCommit,priorCommits[name]].includes(identity.commits[name]))deny("unexpected runtime identity "+name);
+  for(const {name} of workers)if(![sourceCommit,priorCommits[name]].includes(identity.commits[name]))deny("unexpected runtime identity "+name+unreachable(own).filter(x=>x.startsWith(name+" ")).map(x=>" ("+x+")").join(""));
   consecutive=identity.unified&&identity.commits[identity.site]===sourceCommit?consecutive+1:0;
   if(consecutive>=consecutive_observations&&clock()-start<=max_ms)return {schema:"opentamin.runtime-convergence.v1",sourceCommit,identity,observations:consecutive,elapsedMs:clock()-start};
   if(i<Math.ceil(max_ms/interval_ms)&&clock()-start<max_ms)await sleep(interval_ms);
@@ -170,9 +174,10 @@ export async function smoke(sourceCommit,fetcher=fetch,{workers,priorCommits,clo
     if(Object.entries(c.requiredJson||{}).some(([k,v])=>!r.json||!Object.hasOwn(r.json,k)||r.json[k]!==v))deny("smoke "+c.id+" JSON boundary mismatch");
     if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>i.src==="/favicon.svg")))deny("smoke manifest content mismatch");
     if(c.id==="build"){
-      identity=releaseIdentity(r,await readOwn(workers,base=>readUrl(base+"/api/build",fetcher)),workers);
+      const own=await readOwn(workers,base=>readUrl(base+"/api/build",fetcher));
+      identity=releaseIdentity(r,own,workers);
       if(!identity.unified||identity.commits[identity.site]!==sourceCommit)
-        deny("all declared Workers must serve the tested source HEAD");
+        deny(["all declared Workers must serve the tested source HEAD",...unreachable(own)].join(": "));
     }
   }
   // A link the landing must carry is opened too: present but broken behind (the 2026-12 workspace 1101) is a failed release.
