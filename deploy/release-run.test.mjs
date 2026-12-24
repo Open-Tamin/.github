@@ -42,6 +42,27 @@ test("an own-origin Worker without identity is recovered only on 404 or unreacha
  for(const status of [200,500])await assert.rejects(()=>inventory({origins:{[SIGNER]:status}},{recoverFirst:[SIGNER]}),/no live identity/);
 });
 
+test("an identity for an absent Worker, a flag naming the site, or a wrong prior set is refused",async()=>{
+ const e=estate({absent:[SIGNER]});e.live.identity.commits[SIGNER]=old;
+ await assert.rejects(()=>priorInventory(workers,{...e,allowFirst:[SIGNER]}),/does not exist answers an identity/);
+ const site="opentamin-web",blind=estate();blind.live.identity.commits[site]=null;
+ await assert.rejects(()=>priorInventory(workers,{...blind,readOrigin:async()=>404,recoverFirst:[site]}),/site Worker/);
+ await assert.rejects(()=>priorInventory(workers,{...blind,readOrigin:async()=>404}),/no live identity opentamin-web/);
+ for(const flag of ["allowFirst","recoverFirst"])await assert.rejects(()=>inventory({},{[flag]:[site]}),/site Worker/);
+ const prior=await inventory();
+ const refused=(set,message)=>assert.rejects(()=>rollout({workers,databases,prior:set,evidence:{},wr:()=>assert.fail("wrangler ran"),save:()=>{},step:()=>{}}),message);
+ await refused({...prior,"opentamin-ghost":prior[MAIL]},/not declared in release.json: opentamin-ghost/);
+ await refused(Object.fromEntries(Object.entries(prior).filter(([n])=>n!==MAIL)),/declared Worker missing: opentamin-mail-sender/);
+});
+test("a first deployment failing in the activation pass rolls back what changed and is reported",async()=>{
+ const name="opentamin-kish-review";
+ const r=await run({first:[name],failOn:"deploy "+name});
+ assert.equal(r.outcome,"rolled-back");
+ assert.deepEqual(r.evidence.left_deployed,[name]);
+ const restored=r.calls.slice(r.calls.indexOf("deploy "+name)+1);
+ assert.ok(restored.includes("versions deploy "+cfg(MAIL))&&!restored.includes("versions deploy "+cfg(name)),restored.join(", "));
+});
+
 async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke}={}){
  const tree=services();
  for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];

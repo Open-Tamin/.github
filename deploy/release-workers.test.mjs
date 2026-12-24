@@ -210,3 +210,16 @@ test("D1 and bucket names carry the project's prefix",()=>{
  assert.throws(()=>releaseWorkers(RELEASE,p=>p==="wrangler.toml"?CONFIGS[p]+'\n[[r2_buckets]]\nbinding = "M"\nbucket_name = "shared-media"\n':CONFIGS[p]),/bucket shared-media does not carry the prefix/);
  assert.throws(()=>releaseWorkers({...RELEASE,buckets:[{name:"iof-backups",create:true}]},readFixture),/bucket iof-backups does not carry the prefix/);
 });
+test("unnamed D1, a foreign behind and a repeated config are refused",()=>{
+ assert.throws(()=>signerAfter('[[d1_databases]]\nbinding = "DB"'),/unnamed D1 binding/);
+ const change=(i,extra)=>({...RELEASE,workers:RELEASE.workers.map((w,n)=>n===i?{...w,...extra}:w)});
+ for(const behind of [{worker:"workers/monitor/wrangler.toml",role:"delivery"},{worker:"wrangler.toml"}])
+  assert.throws(()=>releaseWorkers(change(1,{behind}),readFixture),/behind something other than the site/);
+ assert.throws(()=>releaseWorkers(change(2,{wrangler:RELEASE.workers[1].wrangler}),readFixture),/config missing or repeated/);
+});
+test("a database's migrations belong to the config that holds them, the site's first",()=>{
+ const w=(config,site,migrations_dir)=>({config,site,databases:[{name:"opentamin-web",migrations_dir}]}),doc={databases:[{name:"opentamin-web"}]};
+ const owner=(...set)=>releaseDatabases(doc,set)[0].config;
+ assert.equal(owner(w("a",false,"migrations"),w("site",true,"migrations")),"site");
+ assert.equal(owner(w("borrower",false,"../../migrations"),w("holder",false,"migrations"),w("site",true,"../migrations")),"holder");
+});

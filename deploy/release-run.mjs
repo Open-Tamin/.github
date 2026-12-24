@@ -8,7 +8,10 @@ const deny=message=>{ throw Error("T=0 DENIED: "+message); };
 /** Per Worker: {first_deployment:true,version:null,commit:null} or {version,commit}; commit null only for a recovered first deployment. */
 export async function priorInventory(workers,{live,getDeployments,readOrigin,allowFirst=[],recoverFirst=[]}){
   const declared=workers.map(w=>w.name);
-  for(const n of [...allowFirst,...recoverFirst])if(!declared.includes(n))deny("Worker not declared in release.json: "+n);
+  for(const n of [...allowFirst,...recoverFirst]){
+    if(!declared.includes(n))deny("Worker not declared in release.json: "+n);
+    if(!workers.find(w=>w.name===n).first_deployment_possible)deny("the site Worker "+n+" cannot be named for a first deployment or a recovery");
+  }
   const prior={};
   for(const w of workers){
     const dep=await priorDeployment(w,getDeployments);
