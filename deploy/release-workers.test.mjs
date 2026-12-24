@@ -159,3 +159,17 @@ test("routes and crons are read in the inline-array forms the platform uses",()=
  assert.deepEqual(signerAfter('[triggers]\n# hourly\ncrons = [\n  "17 * * * *", # one\n  "*/15 * * * *",\n]')[0].crons,["17 * * * *","*/15 * * * *"]);
  assert.deepEqual(signerAfter("[triggers]\ncrons = []")[0].crons,[]);
 });
+test("control characters, quoted keys, spaced dotted keys and unrecognised headers are refused",()=>{
+ const spoof='# comment\u2028name = "opentamin-spoof"';
+ for(const text of [spoof,'x = "a\u2029b"','x = 1 # \u0007','x = 1\rname = "opentamin-spoof"','y = 1\u000c','z = "\u0085"',
+  '"route".pattern = "x"',"'route'.pattern = 'x'",'env . production . name = "x"','"env".x = 1','env .x = 1','"name" = "opentamin-spoof"','"routes" = []','a."b c" = 1','vars = 1\n  . x = 2','just words'])
+  assert.throws(()=>signerWith(text),/TOML form/,JSON.stringify(text));
+ for(const header of ['[ env ]','["env"]','["routes"]','[[ routes ]]','[env . production]','[triggers ]',"['triggers']",'[a]]'])
+  assert.throws(()=>signerAfter(header+'\nx = 1'),/TOML form/,header);
+ assert.throws(()=>signerAfter("x = [\n"),/TOML form/,"unbalanced");
+});
+test("tabs, CRLF and continued arrays stay readable",()=>{
+ const crlf=releaseWorkers(RELEASE,p=>CONFIGS[p].replaceAll("\n","\r\n"));
+ assert.deepEqual(crlf.map(w=>[w.name,w.routes,w.crons]),workers.map(w=>[w.name,w.routes,w.crons]));
+ assert.equal(signerWith('x\t=\t[\n  "a.b",\n  { "q" = 1 },\n]')[0].name,SIGNER);
+});

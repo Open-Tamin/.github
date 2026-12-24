@@ -20,14 +20,28 @@ const deny=message=>{ throw Error("T=0 DENIED: "+message); };
 function readToml(text,where){
   const refuse=what=>deny("unsupported TOML form in "+where+": "+what);
   if(/"""|\'\'\'/.test(text))refuse("multi-line string");
-  const plain=text.split("\n").map(line=>/^((?:[^"'#]|"(?:\\.|[^"\\])*"|'[^']*')*)/.exec(line)[1].trimEnd()).join("\n");
-  const headers=[...plain.matchAll(/^[ \t]*(\[\[?[^\]=,]*\]\]?)[ \t]*$/gm)].map(m=>m[1]);
-  for(const h of headers){
-    if(!/^\[\[?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\]\]?$/.test(h))refuse(h);
-    if(/^\[\[?env[.\]]/.test(h))refuse("environment "+h);
+  const lines=text.split(/\r?\n/);
+  // Anything a real TOML parser and this reader could split into lines differently.
+  if(lines.some(line=>/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/.test(line)))refuse("control character");
+  const code=lines.map(line=>/^((?:[^"'#]|"(?:\\.|[^"\\])*"|'[^']*')*)/.exec(line)[1].trimEnd());
+  const plain=code.join("\n");
+  // Allow-list: outside an open array or table, a line is blank, an exact unquoted header or an unquoted bare key.
+  let depth=0;
+  for(const line of code){
+    const bare=line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'""');
+    if(depth===0&&bare.trim()){
+      const header=/^[ \t]*(\[\[?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\]\]?)$/.exec(line)?.[1];
+      if(header){
+        if(header.startsWith("[[")!==header.endsWith("]]"))refuse(header);
+        if(/^\[\[?env[.\]]/.test(header))refuse("environment "+header);
+        continue;
+      }
+      if(!/^[ \t]*[A-Za-z0-9_-]+[ \t]*=/.test(line)||/^[ \t]*(?:env|d1_databases|triggers)[ \t]*=/.test(line))refuse(line.trim());
+    }
+    depth+=(bare.match(/[[{]/g)?.length??0)-(bare.match(/[\]}]/g)?.length??0);
+    if(depth<0)refuse("unbalanced brackets");
   }
-  const bad=/^[ \t]*(?:["'][^\n]*?["'][ \t]*=|[A-Za-z0-9_-]+[ \t]*\.[ \t]*[A-Za-z0-9_."'-]+[ \t]*=|(?:env|d1_databases|triggers)[ \t]*=)/m.exec(plain);
-  if(bad)refuse(bad[0].trim());
+  if(depth)refuse("unbalanced brackets");
   const value=(block,key)=>{
     const line=new RegExp("^[ \\t]*"+key+"[ \\t]*=(.*)$","m").exec(block);
     if(!line)return undefined;
