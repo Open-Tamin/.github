@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertDeclared } from "./release-workers.mjs";
+import { projectedWorkers } from "./release-set.mjs";
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 export const CONFIG = JSON.parse(readFileSync(join(HERE,"opentamin.json"),"utf8"));
 const HEX40=/^[a-f0-9]{40}$/;
@@ -14,32 +15,26 @@ async function readUrl(url,fetcher) {
   try { json=JSON.parse(body); } catch {}
   return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===new URL(url).pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href)])};
 }
-// Identity of every Worker. `workers` is releaseWorkers(release.json, ...): the site's build response covers the Workers behind
-// it, every other one answers /api/build at its own origin (`own`, by name). Without the release contract (public CI, which
-// cannot read the private source) only what is publicly observable is reported: the site, every service its build tree names
-// and the monitor origin. A release never runs that way.
-const SITE=CONFIG.customer_acceptance.session_binding.worker;
-const MONITOR=new URL(CONFIG.monitorOrigin).hostname.split(".")[0];
-export function releaseIdentity(build,own={},workers){
+// Identity of every Worker: the site's build response covers the Workers behind it, every other one answers /api/build at its
+// own origin (`own`, by name). `workers` is releaseWorkers(release.json, ...); the public audit, which cannot read the private
+// source, uses the reviewed generated projection of it (opentamin.release-set.json), and every entry of it must answer.
+export const PROJECTED=projectedWorkers(JSON.parse(readFileSync(join(HERE,"opentamin.release-set.json"),"utf8")),CONFIG.origin);
+export function releaseIdentity(build,own={},workers=PROJECTED){
   const valid=v=>typeof v==="string"&&HEX40.test(v)?v:null;
   const answer=r=>r?.status===200?valid(r.json?.commit):null;
   const web=build?.status===200?build.json:null;
-  const site=workers?workers.find(w=>w.site).name:SITE;
-  const commits=Object.fromEntries(workers
-    ?workers.map(w=>[w.name,w.site?valid(web?.commit):w.behind?valid(web?.services?.[w.behind.role]?.commit):answer(own[w.name])])
-    :[[site,valid(web?.commit)],...Object.entries(web?.services||{}).map(([role,v])=>["service:"+role,valid(v?.commit)]),[MONITOR,answer(own[MONITOR])]]);
+  const site=workers.find(w=>w.site).name;
+  const commits=Object.fromEntries(workers.map(w=>[w.name,w.site?valid(web?.commit):w.behind?valid(web?.services?.[w.behind.role]?.commit):answer(own[w.name])]));
   const target=commits[site];
   const unified=target!==null&&Object.values(commits).every(c=>c===target);
   return {commits,unified,site};
 }
-const ownOrigins=workers=>workers
-  ?Object.fromEntries(workers.filter(w=>!w.site&&!w.behind).map(w=>[w.name,w.origin]))
-  :{[MONITOR]:CONFIG.monitorOrigin};
+const ownOrigins=workers=>Object.fromEntries(workers.filter(w=>!w.site&&!w.behind).map(w=>[w.name,w.origin]));
 async function readOwn(workers,read){
   return Object.fromEntries(await Promise.all(Object.entries(ownOrigins(workers)).map(async([name,origin])=>[name,await read(origin)])));
 }
 const needWorkers=workers=>{if(!Array.isArray(workers)||!workers.length)deny("the release contract's Worker set is required");};
-export async function inspectLive(fetcher=fetch,{workers}={}) {
+export async function inspectLive(fetcher=fetch,{workers=PROJECTED}={}) {
   const origin=CONFIG.origin;
   const observe=async (path,base=origin)=>{try{return await readUrl(base+path,fetcher);}catch{return {status:null,json:null,contentType:null,length:0,hasPasswordInput:false};}};
   const [build,own,health,entries,customerEntry]=await Promise.all([

@@ -1,0 +1,36 @@
+{
+  "schema": "opentamin.release-set.v1",
+  "source_sha": "da14656425e378729c892b4eddd52ba55fdbaad7",
+  "workers": [
+    {
+      "name": "opentamin-backup-signer",
+      "role": null,
+      "origin": "https://opentamin-backup-signer.tcommerce.workers.dev"
+    },
+    {
+      "name": "opentamin-mail-sender",
+      "role": "delivery",
+      "origin": null
+    },
+    {
+      "name": "opentamin-comms-engine",
+      "role": "messages",
+      "origin": null
+    },
+    {
+      "name": "opentamin-monitor",
+      "role": null,
+      "origin": "https://opentamin-monitor.tcommerce.workers.dev"
+    },
+    {
+      "name": "opentamin-kish-review",
+      "role": "kish-review",
+      "origin": null
+    },
+    {
+      "name": "opentamin-web",
+      "role": null,
+      "origin": "https://opentamin.com"
+    }
+  ]
+}

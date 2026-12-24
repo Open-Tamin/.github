@@ -81,6 +81,18 @@ jobs:
           run="$(printf '%s' "$runs" | jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and .head_branch=="main" and .event=="push" and .path==".github/workflows/test.yml" and .conclusion=="success")] | sort_by(.id) | last | .id')" || { echo "::error::No passing main test run for the exact candidate"; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=30" | jq -e '[.jobs[] | select(.name=="test (ubuntu-24.04)" or .name=="visual (ubuntu-24.04)")] | length==2 and all(.[]; .conclusion=="success")' >/dev/null || { echo "::error::Exact candidate's test or visual job did not pass"; exit 1; }
           echo "Exact candidate passed main test and visual in run $run"
+      # The public controller's Worker set is a reviewed projection of this private source's release.json. It is checked with the
+      # controller at the same commit the caller pins this workflow to: a source whose set differs is not handed off.
+      - name: Prove the reviewed release set equals this source's
+        if: inputs.artifact_kind == 'release-build'
+        run: |
+          set -euo pipefail
+          pin="$(sed -nE 's|^[[:space:]]*uses: Open-Tamin/\.github/\.github/workflows/release-handoff\.yml@([0-9a-f]{40})[[:space:]]*$|\1|p' .github/workflows/release-handoff.yml)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]]
+          git init -q "$RUNNER_TEMP/controller"
+          git -C "$RUNNER_TEMP/controller" fetch -q --depth 1 https://github.com/Open-Tamin/.github.git "$pin"
+          git -C "$RUNNER_TEMP/controller" checkout -q FETCH_HEAD
+          node "$RUNNER_TEMP/controller/deploy/release-set.mjs" --release "$GITHUB_WORKSPACE"
       - name: Compile every canonical release Worker offline from the tested tree
         if: inputs.artifact_kind == 'release-build'
         env:

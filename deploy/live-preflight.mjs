@@ -60,8 +60,6 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,re
  }
  const cf=cloudflare!==undefined;
  report.checks.capabilities={publicRead:true,ownerCloudflareRead:cf};
- report.checks.releaseContract=release?{status:"read",workers:release.workers.map(w=>w.name)}:{status:"not-observed"};
- if(!release)report.releaseBlockers.push("RELEASE_WORKER_SET_UNOBSERVED");
  const skip={status:"not-observed"};
  const [inventory,rollback,live,bindings]=await Promise.all([
   cf?probe(()=>inspectCloudflare(cloudflare,release)):skip,

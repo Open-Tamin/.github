@@ -1,0 +1,43 @@
+// The public projection of the private release contract's Worker set: names, build-tree roles and own origins only.
+// Written only here (--write); without it, the release contract given by --release must derive exactly the committed file.
+//   node deploy/release-set.mjs --release <source or capsule dir> [--write [--sha <40hex>]] [--file <projection>]
+import {readFileSync,writeFileSync} from "node:fs";
+import {join,resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {capsuleRelease} from "./release-workers.mjs";
+
+export const SCHEMA="opentamin.release-set.v1";
+export const FILE=fileURLToPath(new URL("./opentamin.release-set.json",import.meta.url));
+export const projection=(workers,source_sha)=>({schema:SCHEMA,source_sha,workers:workers.map(w=>({name:w.name,role:w.behind?.role??null,origin:w.origin}))});
+export const render=doc=>JSON.stringify(doc,null,2)+"\n";
+
+/** The committed projection as Worker entries: the site has its own origin first in no list, so it is the one at siteOrigin. */
+export function projectedWorkers(doc,siteOrigin){
+  const rows=doc?.workers;
+  if(doc?.schema!==SCHEMA||!Array.isArray(rows)||rows.filter(w=>w.origin===siteOrigin).length!==1||
+     rows.some(w=>typeof w.name!=="string"||(w.role===null)===(w.origin===null)))throw Error("T=0 DENIED: release set projection is not valid");
+  return rows.map(w=>({name:w.name,origin:w.origin,site:w.origin===siteOrigin,behind:w.role===null?null:{role:w.role}}));
+}
+
+if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
+  const arg=k=>{const i=process.argv.indexOf("--"+k);return i<0?undefined:process.argv[i+1];};
+  const dir=arg("release"),file=arg("file")??FILE;
+  if(!dir)throw Error("missing --release");
+  const {workers}=capsuleRelease(dir);
+  let committed=null;
+  try{committed=readFileSync(file,"utf8");}catch{}
+  if(process.argv.includes("--write")){
+    const sha=arg("sha")??JSON.parse(readFileSync(join(dir,"release-build.json"),"utf8")).source_sha;
+    if(!/^[a-f0-9]{40}$/.test(sha||""))throw Error("missing source sha");
+    writeFileSync(file,render(projection(workers,sha)));
+    console.log("release set written",sha,workers.length);
+  }else{
+    let sha=null;
+    try{sha=JSON.parse(committed).source_sha;}catch{}
+    if(committed===null||committed!==render(projection(workers,sha))){
+      console.error("T=0 DENIED: release set projection differs from this source's release.json. Regenerate it with --write and have it reviewed:\n"+render(projection(workers,sha)));
+      process.exit(1);
+    }
+    console.log("release set matches",workers.length);
+  }
+}

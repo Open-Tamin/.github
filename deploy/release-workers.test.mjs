@@ -5,7 +5,6 @@ import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
 import {inspectRollback} from "./inventory.mjs";
-import {inspectEstate} from "./live-preflight.mjs";
 import {releaseWorkers,releaseDatabases,assertDeclared,releaseBundles,capsuleRelease,priorDeployment} from "./release-workers.mjs";
 import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
 
@@ -106,14 +105,4 @@ test("owner rollback inventory records a first deployment and reconciles the res
  const rollback=await inspectRollback({account,get},{workers,databases:releaseDatabases(RELEASE,workers)});
  assert.equal(rollback.ok,true);
  assert.deepEqual(rollback.workers[SIGNER],{commit:null,version:null,first_deployment:true});
-});
-test("public audit without the release contract says so; with it, the signer counts",async()=>{
- const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"};
- const fetcher=async url=>url===signerUrl?new Response("",{status:404}):Response.json({...tree(sha),ok:true});
- const without=await inspectEstate({env,fetcher});
- assert.equal(without.checks.releaseContract.status,"not-observed");
- assert.ok(without.releaseBlockers.includes("RELEASE_WORKER_SET_UNOBSERVED"));
- const withIt=await inspectEstate({env,fetcher,release:{workers,databases:releaseDatabases(RELEASE,workers)}});
- assert.equal(withIt.checks.identity.commits[SIGNER],null);
- assert.equal(withIt.checks.identity.unified,false);
 });
