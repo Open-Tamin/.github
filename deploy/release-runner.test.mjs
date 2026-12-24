@@ -62,13 +62,17 @@ const version="12345678-1234-1234-1234-123456789012",save=()=>writeFileSync(${JS
 const wr=retrying((args,options)=>{
  const call=args.join(" "),rollback=call.includes(" rollback from "),forward=args[0]==="versions"&&args[1]==="deploy"&&!rollback;
  evidence.calls.push(rollback?"rollback":args.slice(0,2).join(" "));
+ if(args[0]==="secret"){
+  const names=workers.find(w=>w.config===args.at(-1)).secrets;
+  return runChild(process.execPath,["-e","process.stdout.write(process.argv[1])",JSON.stringify(names.map(name=>({name})))],options);
+ }
  if(call.includes(${JSON.stringify(failOn||"\u0001")}))return Promise.reject(Object.assign(Error("boom"),{stderr:""}));
  const phase=rollback?"rollback":forward?"activate":"";
  return runChild("sh",["-c",phase?"echo "+phase+" >&2; sleep 0.3; echo ok":"echo ok"],{...options,onStderr:t=>process.stderr.write(t)});
 },{signal:stop.signal});
 await recorded({evidence,save,signal:stop.signal},async()=>{
  const prior=Object.fromEntries(workers.map(w=>[w.name,{version,commit:"b".repeat(40)}]));
- await rollout({workers,databases,secretNames:async w=>w.secrets,prior,bundles:{},sha:"a".repeat(40),handoff:"1/1",evidence,save,step:()=>{},signal:stop.signal,
+ await rollout({workers,databases,prior,bundles:{},sha:"a".repeat(40),handoff:"1/1",evidence,save,step:()=>{},signal:stop.signal,
   wr:async(args,options)=>args[1]==="upload"?(await wr(args,options),"Worker Version ID: "+version):wr(args,options),
   smoke:async()=>({identity:{}})});
 });
@@ -86,6 +90,7 @@ test("SIGINT or SIGHUP during an activation restores it, and a second signal doe
  for(const signal of ["SIGINT","SIGHUP"]){
   const r=await rolled({send:{activate:signal,rollback:signal}});
   assert.deepEqual([r.outcome,r.interrupted,rollbacks(r),r.unrestored],["rolled-back",true,1,undefined],signal+" "+JSON.stringify(r));
+  assert.equal(r.calls.filter(c=>c==="secret list").length,3,"each Worker that declares a secret is asked, through a real child");
  }
 });
 test("a signal during a rollback that succeeds reports rolled-back, interrupted",async()=>{

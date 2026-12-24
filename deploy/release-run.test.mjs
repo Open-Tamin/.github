@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {priorInventory,rollout} from "./release-run.mjs";
+import {priorInventory,rollout,checkSecrets,secretNames} from "./release-run.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {releaseIdentity,awaitReleaseIdentity} from "./opentamin.mjs";
 import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
@@ -64,14 +64,19 @@ test("a first deployment failing in the activation pass rolls back what changed 
 });
 
 const declaredNames=w=>[...w.secrets??[]];
-async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke,held=declaredNames}={}){
+// What `wrangler secret list --format json` prints.
+const printed=names=>JSON.stringify(names.map(name=>({name,type:"secret_text"})),null,2);
+async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke,held=declaredNames,listing}={}){
  const tree=services();
  for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];
  const e=estate({absent:first,tree});
  const prior=await priorInventory(set,{...e,allowFirst:first});
  const calls=[],trace=[],saved=[],evidence={};
- const secretNames=held===null?undefined:async w=>{trace.push("secrets "+w.name);return held(w);};
  const wr=args=>{
+  if(args[0]==="secret"){
+   const w=set.find(x=>x.config===args.at(-1));trace.push("secrets "+w.name);
+   return listing?listing(w):printed(held(w));
+  }
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];
   const name=args[0]==="d1"?"":args.join(" ").match(/(?:bundles\/|-c )([^ ]+)/)[1];
   const call=(verb+" "+name).trim();
@@ -81,7 +86,7 @@ async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,o
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
  };
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
- const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,secretNames,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
+ const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
   signal,smoke:smoke??(async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};})});
  return {outcome,calls,trace,evidence,saved};
 }
@@ -186,13 +191,39 @@ test("the evidence records the names checked, and only Workers that declare one 
  assert.deepEqual(r.evidence.secrets_checked,workers.flatMap(w=>declaredNames(w).map(name=>({worker:w.name,name}))));
  assert.equal(r.evidence.secrets_checked.length,7);
 });
-test("a listing that cannot be read, is not a list of names, or is not wired refuses the release",async()=>{
- for(const [held,message] of [[()=>{throw Error("list failed");},/list failed/],[()=>"MONITOR_NOTIFY_TO",/not a list of names/],[()=>[{name:"X"}],/not a list of names/],[null,/secretNames/]]){
-  const r=await run({held});
+test("the listing is one fixed read-only wrangler command, parsed strictly",async()=>{
+ const worker=workers.find(w=>w.name===MONITOR),asked=[];
+ const answer=out=>secretNames(async(args,options)=>{asked.push([args,options]);return out;})(worker);
+ assert.deepEqual(await answer(printed(["A","B"])),["A","B"]);
+ assert.deepEqual(asked[0],[["secret","list","--format","json","-c","workers/monitor/wrangler.toml"],{mutating:false}]);
+ assert.deepEqual(await answer("[]"),[]);
+ for(const [out,message] of [["",/not JSON/],["Secret Name: A",/not JSON/],["{}",/not a list of secrets/],['"A"',/not a list of secrets/],["null",/not a list of secrets/],
+  ['["A"]',/not a list of secrets/],["[null]",/not a list of secrets/],['[{"type":"secret_text"}]',/not a list of secrets/],['[{"name":1}]',/not a list of secrets/]])
+  await assert.rejects(()=>answer(out),message,out);
+ await assert.rejects(()=>secretNames(async()=>{throw Error("wrangler ended with 1");})(worker),/ended with 1/);
+});
+test("a listing that fails or cannot be read refuses the release; an empty one misses every declared name",async()=>{
+ for(const [listing,message] of [[()=>{throw Error("wrangler ended with 1");},/ended with 1/],[()=>"{}",/not a list of secrets/],[()=>"oops",/not JSON/],
+  [()=>"[]",/declared_secret_missing: opentamin-comms-engine\/COMMS_RECIPIENT_KEY, opentamin-comms-engine\/OPS_NOTIFY_TO, opentamin-monitor\/MONITOR_NOTIFY_TO, /]]){
+  const r=await run({listing});
   assert.equal(r.outcome,"failed-before-activation",String(message));
   assert.deepEqual(r.calls,[]);
   assert.match(r.evidence.failure,message);
  }
+});
+test("the check of existing Workers stands alone, for a runner to call before its first write",async()=>{
+ const prior=await inventory(without(COMMS),{allowFirst:[COMMS]}),evidence={},asked=[],saved=[];
+ const check=held=>checkSecrets(workers,{prior,evidence,save:()=>saved.push(structuredClone(evidence)),wr:async args=>{asked.push(args.slice(0,2).join(" ")+" "+args.at(-1));return printed(held(workers.find(w=>w.config===args.at(-1))));}});
+ await check(declaredNames);
+ assert.deepEqual(asked,[MONITOR,"opentamin-web"].map(n=>"secret list "+cfg(n)),"a Worker that does not exist is not listed, and nothing else runs");
+ await check(declaredNames);
+ assert.deepEqual(evidence.secrets_checked,[MONITOR,"opentamin-web"].flatMap(n=>declaredNames(workers.find(w=>w.name===n)).map(name=>({worker:n,name}))),"recorded once");
+ assert.deepEqual(saved.at(-1).secrets_checked,evidence.secrets_checked);
+ await assert.rejects(()=>check(lacking(MONITOR+"/MONITOR_NOTIFY_TO")),/declared_secret_missing: opentamin-monitor\/MONITOR_NOTIFY_TO\b/);
+});
+test("the refusal names both ways the owner can set the secret",async()=>{
+ const r=await run({held:lacking(MONITOR+"/MONITOR_NOTIFY_TO")});
+ assert.match(r.evidence.failure,/`wrangler secret put <name> --name <worker>`.*10215.*`wrangler versions secret put <name> --name <worker>`.*undeployed version/);
 });
 test("a first deployment is checked right after its deploy and is not released without its secrets",async()=>{
  const ok=await run({first:[COMMS]});

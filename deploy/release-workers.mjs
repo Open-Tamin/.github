@@ -133,11 +133,14 @@ function prefixed(kind,name){
 export const SECRET_NAME=/^[A-Z][A-Z0-9_]*$/;
 /** The secret NAMES release.json requires per config path: owner.targets and secrets. optional_secrets are not required; no value is here. */
 function declaredSecrets(releaseDoc,paths){
-  if(releaseDoc.generated_secrets?.length)
+  // An absent key declares nothing; a present one of another shape (null, {}) is refused, never read as "no requirement".
+  const listed=(value,key)=>value===undefined?[]:Array.isArray(value)?value:deny("malformed release.json: "+key+" is not a list");
+  const {owner}=releaseDoc;
+  if(owner!==undefined&&(owner===null||typeof owner!=="object"||Array.isArray(owner)))deny("malformed release.json: owner is not an object");
+  if(listed(releaseDoc.generated_secrets,"generated_secrets").length)
     deny("release.json generated_secrets name no Worker, so this controller cannot check them");
   const out=new Map(),seen=new Set();
-  for(const list of [releaseDoc.owner?.targets??[],releaseDoc.secrets??[]]){
-    if(!Array.isArray(list))deny("secret declaration is not a list");
+  for(const list of [listed(owner?.targets,"owner.targets"),listed(releaseDoc.secrets,"secrets")]){
     for(const entry of list){
       // closed like the release schema: an env (no environments are released) or a value field is refused, not ignored
       if(!entry||Object.keys(entry).sort().join()!=="name,wrangler"||typeof entry.name!=="string"||!SECRET_NAME.test(entry.name))

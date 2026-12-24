@@ -269,8 +269,14 @@ test("a secret declaration that cannot be checked is refused",()=>{
   [more({name:"A_KEY",wrangler:"wrangler.toml",value:"x"}),/secret declaration/],
   [more({name:"A_KEY",wrangler:"wrangler.toml",env:"stage"}),/secret declaration/],
   [more({name:"SIGN_IN_SESSION_KEY",wrangler:"wrangler.toml"}),/declared twice/],
-  [{...RELEASE,secrets:{}},/secret declaration/],
-  [{...RELEASE,owner:{secret:"OPS_NOTIFY_TO",targets:{}}},/secret declaration/],
+  [{...RELEASE,secrets:{}},/malformed/],
+  [{...RELEASE,owner:{secret:"OPS_NOTIFY_TO",targets:{}}},/malformed/],
   [{...RELEASE,generated_secrets:["ADMIN_TOKEN"]},/generated_secrets/]
  ])assert.throws(()=>releaseWorkers(doc,readFixture),message,String(message));
+});
+
+test("a secret list that is present but not a list is malformed, never no requirement",()=>{
+ for(const patch of [{secrets:null},{owner:null},{owner:{secret:"OPS_NOTIFY_TO",targets:null}},{owner:[]},{generated_secrets:{}},{generated_secrets:null},{generated_secrets:""}])
+  assert.throws(()=>releaseWorkers({...RELEASE,...patch},readFixture),/malformed/,JSON.stringify(patch));
+ for(const patch of [{secrets:undefined},{owner:undefined},{owner:{secret:"OPS_NOTIFY_TO"}},{generated_secrets:[]}])releaseWorkers({...RELEASE,...patch},readFixture);
 });
