@@ -247,3 +247,9 @@ test("a config's workers_dev must be release.json's value for that Worker",()=>{
  for(const [path,from,to] of [["workers/backup-signer/wrangler.toml","workers_dev = true","workers_dev = false"],["workers/backup-signer/wrangler.toml","workers_dev = true\n",""],["wrangler.toml","workers_dev = false","workers_dev = true"],["workers/mail-sender/wrangler.toml","workers_dev = false\n",""]])
   assert.throws(()=>releaseWorkers(RELEASE,patch(path,from,to)),/workers_dev in .* is not release\.json's (true|false)/,path+" "+to);
 });
+test("an inline form of anything the controller reads is refused by the key rule",()=>{
+ for(const text of ["env = 1","triggers = 1","services = []","r2_buckets = []","d1_databases = []"])
+  assert.throws(()=>readToml(text,"x"),new RegExp("unsupported TOML form in x line 1: key "+text.split(" ")[0]),text);
+ assert.throws(()=>readToml("routes = [","x"),/routes array is not closed/);
+ assert.throws(()=>readToml('routes = [\n  { pattern = "a" },',"x"),/routes array is not closed/);
+});
