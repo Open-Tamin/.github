@@ -10,7 +10,7 @@ The public CI audit cannot read the private contract. It uses `opentamin.release
 
 The release handoff runs the same script without `--write` on the exact source, from the controller commit the platform pins it to, and fails when that commit's projection differs.
 
-What holds between merging a change here and the platform moving its pin: the handoff still runs the old commit, so it does not check the source against the new projection until the pin moves; and release source evidence does not accept a run attested by the old pin when the workflow or the projection on main differs from the pinned one (`ATTESTOR_UNVERIFIED`), or when the pinned commit has no projection file (`SOURCE_EVIDENCE_UNAVAILABLE`, the case for a pin older than the file). After a merge here, the pin must move to the merge commit on main.
+What holds between merging a change here and the platform moving its pin: the handoff still runs the old commit, so it does not check the source against the new projection until the pin moves. Release source evidence requires the handoff workflow and the whole `deploy/` tree at the pinned commit to equal those on main, so after any change under `deploy/` (a script, the projection or this file) it reads runs attested by the old pin as `ATTESTOR_UNVERIFIED`. The pin must then move to the merge commit on main. The handoff reads its own commit from `job.workflow_sha`; the first real handoff after the pin moves is the proof that this works, and it fails closed if it does not.
 
 The release flow is drawn in the platform's committed diagram `opentamin.release.central` (Open-Tamin/platform `docs/ARCHITECTURE.md`); this repository keeps no diagrams of its own.
 
