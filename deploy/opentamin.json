@@ -196,6 +196,7 @@
       "schema": "opentamin.release-source-evidence.v1",
       "test_workflow": ".github/workflows/test.yml",
       "handoff_workflow": ".github/workflows/release-handoff.yml",
+      "handoff_event": "workflow_dispatch",
       "attestor_path": "Open-Tamin/.github/.github/workflows/release-handoff.yml",
       "attestor_policy": "controller-main-ancestor-identical-workflow",
       "artifact_name": "private-opentamin-handoff-release-build",

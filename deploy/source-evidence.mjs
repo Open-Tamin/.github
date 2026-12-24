@@ -26,7 +26,7 @@ export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,no
   const [pr,ci,handoff]=await Promise.all([get(path+"/pulls/"+mergedPr),get(path+"/actions/runs/"+ciRunId),get(path+"/actions/runs/"+handoffRunId)]);
   ok("MERGE_UNVERIFIED",pr?.number===mergedPr&&pr.merged===true&&pr.merge_commit_sha===commit&&pr.base?.ref==="main"&&pr.base?.repo?.full_name===repo&&sha(pr.head?.sha)&&pr.merged_by?.type==="User");report.checks.push("merged-main");
   ok("CI_UNVERIFIED",exactRun(ci,ciRunId,commit,C.test_workflow,"push")&&ci.status==="completed"&&ci.conclusion==="success");report.ciRunId=ciRunId;
-  ok("HANDOFF_UNVERIFIED",exactRun(handoff,handoffRunId,commit,C.handoff_workflow,"push"));
+  ok("HANDOFF_UNVERIFIED",exactRun(handoff,handoffRunId,commit,C.handoff_workflow,C.handoff_event));
   const refs=handoff.referenced_workflows;
   // A duplicate fixed SHA in the reader drifts whenever the reviewed reusable workflow is repinned.
   // Trust only the exact immutable referenced commit, proven to be on independent controller main,
@@ -61,7 +61,7 @@ export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,no
   ok("ARTIFACT_UNVERIFIED",id(a.id)&&a.expired===false&&typeof a.digest==="string"&&digest.test(a.digest)&&Number.isSafeInteger(at)&&Number.isSafeInteger(expiry)&&expiry>at&&w?.id===handoffRunId&&w.head_sha===commit&&w.head_branch==="main"&&w.repository_id===handoff.repository.id&&w.head_repository_id===handoff.repository.id);
   report.artifact={id:a.id,archiveDigest:a.digest,expiresAt:a.expires_at};report.checks.push("private-archive");
   const [again,runAgain,controllerAgain]=await Promise.all([get(path+"/branches/main"),get(path+"/actions/runs/"+handoffRunId),get(controllerPath+"/branches/main")]);
-  ok("SOURCE_MOVED",again?.commit?.sha===commit&&exactRun(runAgain,handoffRunId,commit,C.handoff_workflow,"push")&&runAgain.run_attempt===handoff.run_attempt&&controllerAgain?.commit?.sha===controllerSha&&runAgain.referenced_workflows?.length===1&&runAgain.referenced_workflows[0].sha===attestor&&runAgain.referenced_workflows[0].path===C.attestor_path+"@"+attestor);
+  ok("SOURCE_MOVED",again?.commit?.sha===commit&&exactRun(runAgain,handoffRunId,commit,C.handoff_workflow,C.handoff_event)&&runAgain.run_attempt===handoff.run_attempt&&controllerAgain?.commit?.sha===controllerSha&&runAgain.referenced_workflows?.length===1&&runAgain.referenced_workflows[0].sha===attestor&&runAgain.referenced_workflows[0].path===C.attestor_path+"@"+attestor);
   report.checks.push("stable-source-and-attempt");report.sourceEvidenceOk=true;
  }catch(e){
   const known=["INPUT_INVALID","MAIN_UNVERIFIED","MERGE_UNVERIFIED","CI_UNVERIFIED","HANDOFF_UNVERIFIED","ATTESTOR_UNVERIFIED","CI_JOBS_UNVERIFIED","HANDOFF_JOBS_UNVERIFIED","ARTIFACT_UNVERIFIED","SOURCE_MOVED"];

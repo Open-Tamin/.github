@@ -11,7 +11,7 @@ const ancestryPath=ownerPath+"/compare/"+attestor+"..."+controllerMain;
 const fileAt=ref=>ownerPath+"/contents/"+workflowPath+"?ref="+ref;
 function fixture(change=()=>{}){
  const base={head_sha:sha,head_branch:"main",event:"push",run_attempt:1,repository:{full_name:repo,id:10},head_repository:{full_name:repo,id:10},status:"completed"};
- const ci={...base,id:1,path:C.test_workflow,conclusion:"success"},h={...base,id:2,path:C.handoff_workflow,conclusion:"failure",referenced_workflows:[{path:C.attestor_path+"@"+attestor,sha:attestor}]};
+ const ci={...base,id:1,path:C.test_workflow,conclusion:"success"},h={...base,id:2,path:C.handoff_workflow,event:"workflow_dispatch",conclusion:"failure",referenced_workflows:[{path:C.attestor_path+"@"+attestor,sha:attestor}]};
  const jobs=names=>({total_count:names.length,jobs:names.map(name=>({name,status:"completed",conclusion:"success"}))});
  const d={[p+"/branches/main"]:{commit:{sha}},[p+"/pulls/3"]:{number:3,merged:true,merge_commit_sha:sha,base:{ref:"main",repo:{full_name:repo}},head:{sha:"b".repeat(40)},merged_by:{type:"User"}},[p+"/actions/runs/1"]:ci,[p+"/actions/runs/2"]:h,[p+"/actions/runs/1/attempts/1/jobs?per_page=100"]:jobs(C.required_ci_jobs),[p+"/actions/runs/2/attempts/1/jobs?per_page=100"]:jobs(C.required_handoff_jobs),[p+"/actions/runs/2/artifacts?per_page=100"]:{total_count:1,artifacts:[{id:4,name:C.artifact_name,expired:false,digest:"sha256:"+"c".repeat(64),expires_at:new Date(now()+60000).toISOString(),workflow_run:{id:2,head_sha:sha,head_branch:"main",repository_id:10,head_repository_id:10}}]}};
  Object.assign(d,{[ownerPath+"/branches/main"]:{commit:{sha:controllerMain}},[ancestryPath]:{status:"ahead",behind_by:0,base_commit:{sha:attestor},merge_base_commit:{sha:attestor}},[fileAt(attestor)]:{type:"file",path:workflowPath,sha:workflowBlob},[fileAt(controllerMain)]:{type:"file",path:workflowPath,sha:workflowBlob}});
@@ -33,6 +33,13 @@ test("deny stale source, foreign repository, failed CI, unpinned workflow, ambig
  [d=>d[p+"/actions/runs/1/attempts/1/jobs?per_page=100"].jobs[0].conclusion="failure","CI_JOBS_UNVERIFIED"],
  [d=>d[p+"/actions/runs/2/artifacts?per_page=100"].artifacts[0].expired=true,"ARTIFACT_UNVERIFIED"]
  ];for(const [mutate,blocker] of cases){const r=await inspectReleaseSource(fixture(mutate));assert.equal(r.sourceEvidenceOk,false);assert.equal(r.blocker,blocker);assert.equal(r.admissionAllowed,false);}
+});
+test("a release build is started by a request; main CI only by the merge itself",async()=>{
+ assert.equal(C.handoff_event,"workflow_dispatch");
+ assert.equal((await inspectReleaseSource(fixture())).sourceEvidenceOk,true);
+ for(const event of ["push","schedule","repository_dispatch",undefined])
+  assert.equal((await inspectReleaseSource(fixture(d=>d[p+"/actions/runs/2"].event=event))).blocker,"HANDOFF_UNVERIFIED",String(event));
+ assert.equal((await inspectReleaseSource(fixture(d=>d[p+"/actions/runs/1"].event="workflow_dispatch"))).blocker,"CI_UNVERIFIED");
 });
 test("the controller code at the pinned commit must be the one on controller main",async()=>{
  assert.equal((await inspectReleaseSource(fixture())).controllerTreeSha,deployTree);
