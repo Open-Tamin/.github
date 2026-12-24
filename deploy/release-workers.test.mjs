@@ -135,6 +135,9 @@ test("config paths, symlinks and foreign names are refused as the handoff refuse
   assert.throws(()=>capsuleRelease(dir),/symlink/);
   rmSync(join(dir,"bundles",SIGNER,"index.js"));symlinkSync("/etc/hostname",join(dir,"bundles",SIGNER,"index.js"));
   assert.throws(()=>releaseBundles(dir,workers),/symlink/);
+  rmSync(join(dir,"bundles",SIGNER),{recursive:true});put("elsewhere/index.js","");
+  symlinkSync(join(dir,"elsewhere"),join(dir,"bundles",SIGNER));
+  assert.throws(()=>releaseBundles(dir,workers),/symlink/,"a symlinked bundle directory");
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test("another workers.dev subdomain than the reviewed monitor origin is refused",()=>{

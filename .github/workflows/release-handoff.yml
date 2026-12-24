@@ -87,11 +87,12 @@ jobs:
         if: inputs.artifact_kind == 'release-build'
         run: |
           set -euo pipefail
-          pin="$(sed -nE 's|^[[:space:]]*uses: Open-Tamin/\.github/\.github/workflows/release-handoff\.yml@([0-9a-f]{40})[[:space:]]*$|\1|p' .github/workflows/release-handoff.yml)"
-          [[ "$pin" =~ ^[0-9a-f]{40}$ ]]
+          ref="${{ job.workflow_sha }}"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           git init -q "$RUNNER_TEMP/controller"
-          git -C "$RUNNER_TEMP/controller" fetch -q --depth 1 https://github.com/Open-Tamin/.github.git "$pin"
+          git -C "$RUNNER_TEMP/controller" fetch -q --depth 1 https://github.com/Open-Tamin/.github.git "$ref"
           git -C "$RUNNER_TEMP/controller" checkout -q FETCH_HEAD
+          node "$RUNNER_TEMP/controller/deploy/handoff-pin.mjs" .github/workflows/release-handoff.yml "$ref"
           node "$RUNNER_TEMP/controller/deploy/release-set.mjs" --release "$GITHUB_WORKSPACE"
       - name: Compile every canonical release Worker offline from the tested tree
         if: inputs.artifact_kind == 'release-build'

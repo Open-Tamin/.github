@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync} from "node:fs";
-import {spawnSync} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
+import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
 import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
@@ -14,8 +15,14 @@ import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
 const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40);
 const signer="https://opentamin-backup-signer.tcommerce.workers.dev/api/build";
 const services={messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}};
-const audit=(tree,absent)=>inspectEstate({env,fetcher:async url=>url===absent?new Response("",{status:404}):Response.json({commit:sha,services:tree,ok:true})});
-
+const audit=(tree,absent)=>inspectEstate({env,fetcher:async url=>{
+ if(url===absent)return new Response("",{status:404});
+ const path=new URL(url).pathname,entry=CONFIG.customer_acceptance.anonymous_entry,html={"content-type":"text/html"};
+ if(path==="/kish/")return new Response('<input name="password">',{headers:html});
+ if(path==="/kish/assets/client.js")return new Response("",{status:403});
+ if(path===entry.path)return new Response("<form "+entry.required_marker+"></form>",{status:entry.status,headers:html});
+ return Response.json({commit:sha,services:tree,ok:true});
+}});
 test("public audit is red when the site's build response loses its services",async()=>{
  assert.equal((await audit(services)).checks.identity.unified,true);
  for(const tree of [{},{messages:{commit:sha},"kish-review":{commit:sha}}]){
@@ -25,9 +32,46 @@ test("public audit is red when the site's build response loses its services",asy
  }
 });
 test("public audit is red when the signer does not answer at its origin",async()=>{
+ const reason="public Worker revisions are inconsistent or unavailable";
+ const green=await audit(services);
+ assert.equal(green.publicOk,true,JSON.stringify(green.publicReasons));
  const report=await audit(services,signer);
  assert.equal(report.publicOk,false);
+ assert.deepEqual(report.publicReasons,[reason]);
  assert.equal(report.checks.identity.commits["opentamin-backup-signer"],null);
+});
+
+// The audit as CI runs it: its own process and exit code, its requests answered by a local stub server.
+async function auditCli({tree=services,silent=false}={}){
+ const dir=mkdtempSync(join(tmpdir(),"audit-"));
+ const entry=CONFIG.customer_acceptance.anonymous_entry;
+ const server=createServer((req,res)=>{
+  const host=req.headers["x-stub-host"],path=req.url;
+  const send=(status,type,body)=>{res.writeHead(status,{"content-type":type});res.end(body);};
+  if(path==="/api/build")return silent&&host.startsWith("opentamin-backup-signer.")?send(404,"text/plain",""):send(200,"application/json",JSON.stringify({commit:sha,services:tree}));
+  if(path==="/api/health")return send(200,"application/json",'{"ok":true}');
+  if(path==="/kish/")return send(200,"text/html",'<input name="password">');
+  if(path===entry.path)return send(entry.status,"text/html","<form "+entry.required_marker+"></form>");
+  return send(403,"text/plain","");
+ });
+ try{
+  await new Promise(done=>server.listen(0,"127.0.0.1",done));
+  const preload=join(dir,"stub.mjs");
+  writeFileSync(preload,'const real=globalThis.fetch;globalThis.fetch=(url,o={})=>{const u=new URL(url);return real("http://127.0.0.1:'+server.address().port+'"+u.pathname+u.search,{...o,headers:{"x-stub-host":u.hostname}});};');
+  const child=spawn(process.execPath,["--import",preload,fileURLToPath(new URL("./live-preflight.mjs",import.meta.url))],{cwd:dir,env:{...process.env,...env},timeout:30000});
+  let out="";child.stdout.on("data",d=>out+=d);
+  const code=await new Promise(done=>child.on("close",done));
+  return {code,report:JSON.parse(out)};
+ }finally{server.close();rmSync(dir,{recursive:true,force:true});}
+}
+test("the audit exits 0 when every projected Worker answers, 1 for a missing service or a silent signer",async()=>{
+ const green=await auditCli();
+ assert.equal(green.code,0,JSON.stringify(green.report.publicReasons));
+ for(const broken of [{tree:{messages:{commit:sha},"kish-review":{commit:sha}}},{silent:true}]){
+  const red=await auditCli(broken);
+  assert.equal(red.code,1);
+  assert.ok(red.report.publicReasons.includes("public Worker revisions are inconsistent or unavailable"));
+ }
 });
 
 const CLI=fileURLToPath(new URL("./release-set.mjs",import.meta.url));
@@ -45,7 +89,15 @@ test("the handoff check fails when the projection differs from the derived set o
  assert.equal(run().status,0);
  const good=JSON.parse(readFileSync(file,"utf8"));
  assert.equal(good.source_sha,sha);
- assert.equal(good.workers.length,6);
+ const own=n=>"https://"+n+".tcommerce.workers.dev",row=(name,role,origin)=>({name,role,origin});
+ assert.deepEqual(good.workers,[
+  row("opentamin-backup-signer",null,own("opentamin-backup-signer")),
+  row("opentamin-mail-sender","delivery",null),
+  row("opentamin-comms-engine","messages",null),
+  row("opentamin-monitor",null,own("opentamin-monitor")),
+  row("opentamin-kish-review","kish-review",null),
+  row("opentamin-web",null,"https://opentamin.com")
+ ]);
  for(const edit of [d=>d.workers.shift(),d=>d.workers[1].role="other",d=>d.workers[0].origin=null,d=>d.workers.push({name:"opentamin-x",role:"x",origin:null}),d=>d.extra=1]){
   const doc=structuredClone(good);edit(doc);writeFileSync(file,JSON.stringify(doc));
   const out=run();
@@ -60,6 +112,9 @@ test("the committed projection is six Workers, and the handoff checks it against
  const yaml=readFileSync(new URL("../.github/workflows/release-handoff.yml",import.meta.url),"utf8");
  assert.match(yaml,/node "\$RUNNER_TEMP\/controller\/deploy\/release-set\.mjs" --release "\$GITHUB_WORKSPACE"\n/);
  assert.doesNotMatch(yaml,/release-set\.mjs.*--write/);
+ assert.match(yaml,/ref="\$\{\{ job\.workflow_sha \}\}"/);
+ assert.match(yaml,/node "\$RUNNER_TEMP\/controller\/deploy\/handoff-pin\.mjs" \.github\/workflows\/release-handoff\.yml "\$ref"/);
+ assert.doesNotMatch(yaml,/sed -nE/);
 });
 test("the controller keeps no hand-written wrangler or Worker list",()=>{
  for(const key of ["wranglers","workers"])assert.equal(Object.hasOwn(CONFIG,key),false,key);
