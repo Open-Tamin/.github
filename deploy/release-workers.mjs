@@ -58,7 +58,12 @@ function readToml(text,where){
     crons=[...list[1].matchAll(/"([^"]*)"/g)].map(m=>m[1]);
   }
   const durable=/\bdurable_objects\b|\bnew_(?:sqlite_)?classes\b/.test(plain);
-  return {name:value(top,"name"),databases,routes,crons,durable};
+  const buckets=tables(/^[ \t]*\[\[r2_buckets\]\]$/m).map(block=>value(block,"bucket_name"));
+  return {name:value(top,"name"),databases,buckets,routes,crons,durable};
+}
+
+function prefixed(kind,name){
+  if(typeof name!=="string"||!name.startsWith(PROJECT+"-"))deny(kind+" "+name+" does not carry the prefix "+PROJECT+"-");
 }
 
 /** Every declared Worker in activation order: release.json's own order (dependencies first), the public site last. */
@@ -67,16 +72,19 @@ export function releaseWorkers(releaseDoc,readConfig){
   if(!Array.isArray(entries)||!entries.length)deny("release.json declares no workers");
   const roots=entries.filter(e=>e.build);
   if(roots.length!==1)deny("release.json must declare exactly one site Worker with a build URL");
+  for(const b of releaseDoc.buckets||[])prefixed("bucket",b?.name);
   const root=roots[0],names=new Set(),paths=new Set(),roles=new Set();
   return [...entries.filter(e=>e!==root),root].map(e=>{
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,databases,routes,crons,durable}=readToml(readConfig(e.wrangler),e.wrangler);
+    const {name,databases,buckets,routes,crons,durable}=readToml(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
     if(databases.some(d=>!d.name))deny("unnamed D1 binding in "+e.wrangler);
+    for(const d of databases)prefixed("D1",d.name);
+    for(const b of buckets)prefixed("bucket",b);
     const site=e===root,behind=e.behind??null,workers_dev=e.workers_dev===true;
     // Identity is read from the site's build tree (behind) or from the Worker's own workers.dev origin; one of the two must exist.
     if(behind&&(behind.worker!==root.wrangler||!behind.role))deny(name+" is behind something other than the site's build tree");

@@ -176,3 +176,9 @@ test("tabs, CRLF and continued arrays stay readable",()=>{
  assert.deepEqual(crlf.map(w=>[w.name,w.routes,w.crons]),workers.map(w=>[w.name,w.routes,w.crons]));
  assert.equal(signerWith('x\t=\t[\n  "a.b",\n  { "q" = 1 },\n]')[0].name,SIGNER);
 });
+test("D1 and bucket names carry the project's prefix",()=>{
+ const patch=(path,from,to)=>p=>p===path?CONFIGS[p].replace(from,to):CONFIGS[p];
+ assert.throws(()=>releaseWorkers(RELEASE,patch("wrangler.toml",'database_name = "opentamin-web"','database_name = "irof-web"')),/D1 irof-web does not carry the prefix/);
+ assert.throws(()=>releaseWorkers(RELEASE,p=>p==="wrangler.toml"?CONFIGS[p]+'\n[[r2_buckets]]\nbinding = "M"\nbucket_name = "shared-media"\n':CONFIGS[p]),/bucket shared-media does not carry the prefix/);
+ assert.throws(()=>releaseWorkers({...RELEASE,buckets:[{name:"iof-backups",create:true}]},readFixture),/bucket iof-backups does not carry the prefix/);
+});
