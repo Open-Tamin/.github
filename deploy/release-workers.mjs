@@ -1,7 +1,15 @@
 // The one derivation of what a release deploys: the platform's release.json `workers[]` and the wrangler config each entry names.
 // No Worker or database list is written by hand in this repository or in a release runner. Read-only: no network, no writes.
-import {readFileSync,readdirSync} from "node:fs";
+import {readFileSync,readdirSync,realpathSync} from "node:fs";
 import {join} from "node:path";
+const PROJECT=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8")).project;
+// The same relative-path pattern the handoff accepts (.github/workflows/release-handoff.yml).
+const CONFIG_PATH=/^(?:workers\/[a-z0-9-]+\/)?wrangler\.toml$/;
+// A file of the capsule itself: no symlink anywhere below its root.
+function inside(dir,path){
+  if(realpathSync(join(dir,path))!==join(realpathSync(dir),path))deny("symlink in capsule: "+path);
+  return join(dir,path);
+}
 
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
 // The few facts read from a wrangler.toml: its top-level name and its [[d1_databases]].
@@ -25,9 +33,11 @@ export function releaseWorkers(releaseDoc,readConfig){
   return [...entries.filter(e=>e!==root),root].map(e=>{
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
+    if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
     const {name,databases}=readToml(readConfig(e.wrangler));
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
+    if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
     if(databases.some(d=>!d.name))deny("unnamed D1 binding in "+e.wrangler);
     const site=e===root,behind=e.behind??null,workers_dev=e.workers_dev===true;
     // Identity is read from the site's build tree (behind) or from the Worker's own workers.dev origin; one of the two must exist.
@@ -73,14 +83,14 @@ export function releaseBundles(capsuleDir,workers){
   return Object.fromEntries(workers.map(w=>{
     const entry=readdirSync(join(root,w.name)).filter(f=>/\.m?js$/.test(f));
     if(entry.length!==1)deny("bundle entry "+w.name);
-    return [w.name,join(root,w.name,entry[0])];
+    return [w.name,inside(capsuleDir,join("bundles",w.name,entry[0]))];
   }));
 }
 
 /** Release facts of an extracted capsule (or a source checkout). */
 export function capsuleRelease(dir){
-  const release=JSON.parse(readFileSync(join(dir,"release.json"),"utf8"));
-  const workers=releaseWorkers(release,path=>readFileSync(join(dir,path),"utf8"));
+  const release=JSON.parse(readFileSync(inside(dir,"release.json"),"utf8"));
+  const workers=releaseWorkers(release,path=>readFileSync(inside(dir,path),"utf8"));
   return {release,workers,databases:releaseDatabases(release,workers)};
 }
 

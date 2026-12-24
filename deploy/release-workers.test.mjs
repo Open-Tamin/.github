@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,dirname} from "node:path";
 import {CONFIG,releaseIdentity,awaitReleaseIdentity,rollbackProblems,inspectLive,smoke} from "./opentamin.mjs";
@@ -109,4 +109,22 @@ test("owner rollback inventory records a first deployment and reconciles the res
 test("two Workers behind the site cannot share a build-response role",()=>{
  const doc={...RELEASE,workers:RELEASE.workers.map(w=>w.behind?{...w,behind:{...w.behind,role:"messages"}}:w)};
  assert.throws(()=>releaseWorkers(doc,readFixture),/role messages is declared twice/);
+});
+test("config paths, symlinks and foreign names are refused as the handoff refuses them",()=>{
+ const rename=(from,to)=>({...RELEASE,workers:RELEASE.workers.map(w=>w.wrangler===from?{...w,wrangler:to}:w)});
+ for(const bad of ["../wrangler.toml","/etc/wrangler.toml","workers/../wrangler.toml","workers/A/wrangler.toml","workers/backup-signer/other.toml"])
+  assert.throws(()=>releaseWorkers(rename("workers/backup-signer/wrangler.toml",bad),()=>CONFIGS["workers/backup-signer/wrangler.toml"]),/config path/,bad);
+ assert.throws(()=>releaseWorkers(RELEASE,p=>CONFIGS[p].replace('"opentamin-backup-signer"','"irof-backup-signer"')),/prefix opentamin-/);
+ const dir=mkdtempSync(join(tmpdir(),"links-"));
+ try{
+  const put=(path,text)=>{mkdirSync(dirname(join(dir,path)),{recursive:true});writeFileSync(join(dir,path),text);};
+  put("release.json",JSON.stringify(RELEASE));
+  for(const [path,text] of Object.entries(CONFIGS))put(path,text);
+  for(const n of names)put("bundles/"+n+"/index.js","");
+  put("outside.toml",CONFIGS["wrangler.toml"]);
+  rmSync(join(dir,"wrangler.toml"));symlinkSync(join(dir,"outside.toml"),join(dir,"wrangler.toml"));
+  assert.throws(()=>capsuleRelease(dir),/symlink/);
+  rmSync(join(dir,"bundles",SIGNER,"index.js"));symlinkSync("/etc/hostname",join(dir,"bundles",SIGNER,"index.js"));
+  assert.throws(()=>releaseBundles(dir,workers),/symlink/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });
