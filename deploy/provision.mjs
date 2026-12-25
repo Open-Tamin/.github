@@ -4,8 +4,10 @@
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
 export const PLACEHOLDER_D1="00000000-0000-0000-0000-000000000000";
 const LOCK_RULE="kit-release-lock";
+// The Worker empties only a database whose marker names it. This adds the row to an EMPTY database only (the kit's backup/scratch.js).
+const MARK=name=>"CREATE TABLE IF NOT EXISTS _kit_scratch (name TEXT PRIMARY KEY); INSERT OR IGNORE INTO _kit_scratch SELECT '"+name+"' WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name <> '_kit_scratch' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\');";
 
-export function resourcesOf(release,backup,databases){
+export function resourcesOf(release,backup,databases,workers=[]){
   const buckets=(release.buckets||[]).filter(b=>b.create||b.lock).map(b=>{
     if(b.lock===undefined)return {name:b.name,create:true};
     if(b.lock==="indefinite")return {name:b.name,create:b.create===true,prefix:"",days:null};
@@ -17,6 +19,13 @@ export function resourcesOf(release,backup,databases){
   });
   const name=backup?.scratch_database;
   const scratch=name?databases.find(d=>d.name===name)??deny("scratch_database "+name+" is not a released D1"):null;
+  // the restore test empties it: it may not be backed up, shared, bound elsewhere or migrated
+  if(scratch){
+    if((backup.sources||[]).some(s=>s.kind==="d1"&&(s.name===scratch.name||s.database_id===scratch.id)))deny("scratch_database "+scratch.name+" is a backup source: the restore test would empty it");
+    const bound=workers.filter(w=>w.databases.some(d=>d.name===scratch.name||d.id===scratch.id));
+    if(databases.some(d=>d.name!==scratch.name&&d.id===scratch.id)||bound.length>1||bound.some(w=>w.databases.some(d=>d.id===scratch.id&&d.migrations_named)))
+      deny("scratch_database "+scratch.name+" is a live database: it is shared, bound by another Worker or has migrations");
+  }
   return {buckets,scratch:scratch&&{name:scratch.name,id:scratch.id}};
 }
 
@@ -42,6 +51,9 @@ export async function provision({resources,allowCreate=[],wr,evidence,save,signa
     catch(e){ deny("D1 "+scratch.name+" does not exist or cannot be read: "+String(e.message).slice(0,200)); }
     if(info.name!==undefined&&info.name!==scratch.name)deny("the D1 of "+scratch.name+" is named "+info.name);
     if(info.uuid!==scratch.id)deny("the D1 named "+scratch.name+" is not the id in the wrangler config");
+    await write(["d1","execute",scratch.name,"--remote","--yes","--command",MARK(scratch.name)]);
+    const rows=JSON.parse(await read(["d1","execute",scratch.name,"--remote","--yes","--json","--command","SELECT name FROM _kit_scratch"]))?.[0]?.results;
+    if(!rows?.some(r=>r.name===scratch.name))deny("D1 "+scratch.name+" holds tables and no marker: it is not taken as a scratch database");
   }
   const exists=async name=>{
     try{ await read(["r2","bucket","info",name,"--json"]); return true; }
@@ -55,10 +67,13 @@ export async function provision({resources,allowCreate=[],wr,evidence,save,signa
       if(!(await exists(b.name)))deny("R2 bucket "+b.name+" does not exist after create");
     }
     if(b.days===undefined)continue;
-    const locked=async()=>lockRules(await read(["r2","bucket","lock","list",b.name]),b.name).some(r=>covers(r,b));
+    const rules=async()=>lockRules(await read(["r2","bucket","lock","list",b.name]),b.name);
+    const locked=async()=>(await rules()).some(r=>covers(r,b));
     if(!(await locked())){
+      // `lock add` appends to the live list; a second rule under our name is never added
       const what="R2 bucket "+b.name+" is not locked on "+(b.prefix||"every key")+(b.days===null?" indefinitely":" for "+b.days+" days");
       if(!allowed)deny(what+": --allow-create "+b.name+" adds the rule; nothing is removed or shortened");
+      if(allowCreate.includes(b.name)&&(await rules()).some(r=>r.name===LOCK_RULE))deny("R2 bucket "+b.name+" is not locked as declared and a rule "+LOCK_RULE+" already exists (shorter, disabled or another prefix): the owner resolves it");
       await write(["r2","bucket","lock","add",b.name,LOCK_RULE,b.prefix,...(b.days===null?["--retention-indefinite"]:["--retention-days",String(b.days)]),"--force"]);
       if(!(await locked()))deny(what+" after adding the rule");
     }

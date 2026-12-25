@@ -268,7 +268,7 @@ export function capsuleRelease(dir){
   const workers=releaseWorkers(release,path=>readFileSync(inside(dir,path),"utf8"));
   const databases=releaseDatabases(release,workers);
   const backup=existsSync(join(dir,"backup.config.json"))?JSON.parse(readFileSync(inside(dir,"backup.config.json"),"utf8")):null;
-  return {release,workers,databases,resources:resourcesOf(release,backup,databases)};
+  return {release,workers,databases,resources:resourcesOf(release,backup,databases,workers)};
 }
 
 const WORKER_ABSENT=/"code":\s*10007\b/;
