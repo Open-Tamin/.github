@@ -7,16 +7,20 @@ import {RELEASE,readFixture} from "./release-fixture.mjs";
 
 const NAME="opentamin-backups",ID="11111111-2222-4333-8444-555555555555",ZERO="00000000-0000-0000-0000-000000000000";
 const release={buckets:[{name:NAME,create:true,lock:"backup"},{name:"opentamin-kish-media"}]};
-const backup={scratch_database:"opentamin-backup-restore",destinations:[{bucket:NAME,prefix:"nightly/",object_lock_days:7}]};
+const BACKUP_CONFIG="workers/backup/wrangler.toml";
+const backup={runner:"cloudflare",worker:BACKUP_CONFIG,scratch_database:"opentamin-backup-restore",destinations:[{bucket:NAME,prefix:"nightly/",object_lock_days:7}]};
 const databases=id=>[{name:"opentamin-backup-restore",id}];
 const rule=(prefix,condition,enabled="Yes")=>"name:       kit-release-lock\nenabled:    "+enabled+"\nprefix:     "+prefix+"\ncondition:  "+condition;
 const listing=rules=>"Listing lock rules for bucket '"+NAME+"'...\n"+(rules.length?rules.join("\n\n"):"There are no lock rules for bucket '"+NAME+"'.")+"\n";
-function estate({exists=true,rules=[],d1={uuid:ID,name:"opentamin-backup-restore"},deaf=false,marked=true}={}){
+function estate({exists=true,rules=[],d1={uuid:ID,name:"opentamin-backup-restore"},deaf=false,unmarkable=false,tables=[]}={}){
   const calls=[];
   const wr=async args=>{
     const line=args.join(" "); calls.push(line);
     assert.doesNotMatch(line,/delete|remove|lock set/);
-    if(line.startsWith("d1 execute"))return line.includes("SELECT name FROM _kit_scratch\u0000")||line.includes("--json")?JSON.stringify([{results:marked?[{name:"opentamin-backup-restore"}]:[]}]):"";
+    if(line.startsWith("d1 execute")){
+      if(line.includes("CREATE TABLE")){ if(!unmarkable&&!tables.includes("_kit_scratch"))tables.push("_kit_scratch"); return ""; }
+      return JSON.stringify([{results:line.includes("FROM sqlite_master")?tables.map(name=>({name})):[{name:"opentamin-backup-restore"}]}]);
+    }
     if(line.startsWith("d1 info")){ if(!d1)throw Error("Couldn't find DB"); return JSON.stringify(d1); }
     if(line.startsWith("r2 bucket info")){ if(!exists)throw Error("The specified bucket does not exist. [code: 10006]"); return JSON.stringify({name:NAME}); }
     if(line.startsWith("r2 bucket create")){ if(!deaf)exists=true; return ""; }
@@ -24,9 +28,9 @@ function estate({exists=true,rules=[],d1={uuid:ID,name:"opentamin-backup-restore
     if(line.startsWith("r2 bucket lock list"))return listing(rules);
     assert.fail("unexpected "+line);
   };
-  return {wr,calls,writes:()=>calls.filter(c=>/ (create|add)\b/.test(c))};
+  return {wr,calls,writes:()=>calls.filter(c=>/ (create|add)\b/.test(c)),marks:()=>calls.filter(c=>c.includes("CREATE TABLE"))};
 }
-const go=(e,{allowCreate=[],id=ID}={})=>provision({resources:resourcesOf(release,backup,databases(id)),allowCreate,wr:e.wr,evidence:{},save(){}});
+const go=(e,{allowCreate=[],id=ID,doc=backup,evidence={}}={})=>provision({resources:resourcesOf(release,doc,databases(id)),allowCreate,wr:e.wr,evidence,save(){}});
 
 test("declared resources are read from the release declaration and the backup config, once",()=>{
   assert.deepEqual(resourcesOf(release,backup,databases(ID)),{buckets:[{name:NAME,create:true,prefix:"nightly/",days:7}],scratch:{name:"opentamin-backup-restore",id:ID}});
@@ -75,6 +79,15 @@ test("the parser takes a service's caller prop, one workflow shape and limits, a
     FLOW+'script_name = "opentamin-web"\n','[[workflows]]\nname = "other"\nbinding = "N"\nclass_name = "N"\n','[workflows]\nname = "opentamin-x"\n'])
     assert.throws(()=>derive(bad),/T=0 DENIED/,bad);
 });
+test("the parser takes a rate limit in its one shape, and refuses its neighbours",()=>{
+  const limit=(simple,rest="")=>'[[ratelimits]]\nname = "MAP_LIMIT"\nnamespace_id = "1001"\nsimple = '+simple+"\n"+rest;
+  derive(limit("{ limit = 60, period = 60 }"));
+  derive(limit("{ limit = 5, period = 10 }"));
+  for(const bad of [limit("{ limit = 60 }"),limit("{ limit = 60, period = 30 }"),limit("{ limit = 0, period = 60 }"),limit('{ limit = "60", period = 60 }'),limit("{ limit = 60, period = 60, x = 1 }"),limit("{ limit = 60, limit = 60 }"),limit("60"),
+    limit("{ limit = 60, period = 60 }",'type = "x"\n'),'[[ratelimits]]\nname = "MAP_LIMIT"\nsimple = { limit = 60, period = 60 }\n','[ratelimits]\nname = "MAP_LIMIT"\n','[[ratelimits]]\nname = 5\nnamespace_id = "1001"\nsimple = { limit = 60, period = 60 }\n',
+    '[[r2_buckets]]\nbinding = "B"\nbucket_name = "opentamin-backups"\nsimple = { limit = 60, period = 60 }\n'])
+    assert.throws(()=>derive(bad),/T=0 DENIED/,bad);
+});
 test("a database's migrations belong to the config that names them, not to a copier of it",()=>{
   const w=(config,dir)=>({config,site:false,databases:[{name:"opentamin-monitor",id:ID,migrations_dir:dir??"migrations",migrations_named:dir!==undefined}]});
   assert.equal(releaseDatabases({databases:[{name:"opentamin-monitor"}]},[w("workers/backup/wrangler.toml"),w("workers/monitor/wrangler.toml","migrations")])[0].config,"workers/monitor/wrangler.toml");
@@ -90,7 +103,7 @@ test("the central nightly backup workflow is gone: the platform's backup Worker 
 });
 
 test("a scratch database that is a backup source or a live database is refused", () => {
-  const w=(name,dbs)=>({name,databases:dbs});
+  const w=(name,dbs)=>({name,config:name==="opentamin-backup"?BACKUP_CONFIG:"wrangler.toml",databases:dbs});
   const scratchDb={name:"opentamin-backup-restore",id:ID,migrations_named:false};
   const of=(backupDoc,list,workers)=>resourcesOf(release,backupDoc,list,workers);
   of(backup,databases(ID),[w("opentamin-backup",[scratchDb])]);
@@ -104,7 +117,37 @@ test("the scratch database is marked at provisioning and refused when it holds t
   const ok=estate({rules:[rule("nightly/","after 7 days")]});
   await go(ok);
   assert.ok(ok.calls.some(c=>c.startsWith("d1 execute opentamin-backup-restore --remote")&&c.includes("_kit_scratch")));
-  await assert.rejects(go(estate({rules:[rule("nightly/","after 7 days")],marked:false})),/holds tables and no marker/);
+  const live=estate({rules:[rule("nightly/","after 7 days")],tables:["accounts"]});
+  await assert.rejects(go(live),/holds tables and no marker/);
+  assert.deepEqual(live.marks(),[],"a database that is refused is not written to");
+  const again=estate({rules:[rule("nightly/","after 7 days")],tables:["_kit_scratch","left_by_a_restore"]});
+  await go(again);
+  assert.deepEqual(again.marks(),[],"a marked scratch database is not written to again");
+  await assert.rejects(go(estate({rules:[rule("nightly/","after 7 days")],unmarkable:true})),/no marker/);
+});
+test("only the backup Worker may bind the scratch database, and its name is a plain one", () => {
+  const db={name:"opentamin-backup-restore",id:ID,migrations_named:false};
+  assert.throws(()=>resourcesOf(release,backup,databases(ID),[{name:"opentamin-web",config:"wrangler.toml",databases:[db]}]),/live database/);
+  assert.throws(()=>resourcesOf(release,{...backup,scratch_database:"x'; DROP TABLE a; --"},[{name:"x'; DROP TABLE a; --",id:ID}]),/scratch_database name/);
+});
+test("every backup destination of a bucket is checked, not only the first", async () => {
+  const doc={...backup,destinations:[...backup.destinations,{bucket:NAME,prefix:"weekly/",object_lock_days:30}]};
+  await assert.rejects(go(estate({rules:[rule("nightly/","after 7 days")]}),{doc}),/not locked on weekly\/ for 30 days/);
+  await go(estate({rules:[rule("nightly/","after 7 days"),rule("weekly/","after 30 days")]}),{doc});
+  assert.throws(()=>resourcesOf(release,{...backup,destinations:[...backup.destinations,{bucket:NAME,prefix:"weekly/"}]},databases(ID)),/object_lock_days/);
+});
+test("a platform that runs its own backup may not declare a locked destination and leave the lock out", () => {
+  const open={buckets:[{name:NAME}]};
+  assert.throws(()=>resourcesOf(open,backup,databases(ID)),/opentamin-backups.*object_lock_days.*no lock "backup"/);
+  assert.throws(()=>resourcesOf({},backup,databases(ID)),/no lock "backup"/);
+  // the release that was live before the backup Worker: another runner, nothing to provision
+  assert.deepEqual(resourcesOf(open,{...backup,runner:undefined,worker:undefined,scratch_database:undefined},databases(ID)),{buckets:[],scratch:null});
+});
+test("the evidence names the bucket it created and the database it marked, before anything later can fail", async () => {
+  const evidence={},e=estate({exists:false}),base=e.wr;
+  e.wr=async a=>{ if(a.join(" ").startsWith("r2 bucket lock add"))throw Error("lost"); return base(a); };
+  await assert.rejects(go(e,{allowCreate:[NAME],evidence}),/lost/);
+  assert.deepEqual(evidence,{marked_scratch:"opentamin-backup-restore",created_buckets:[NAME]});
 });
 test("an existing lock rule of our name that does not cover the declaration refuses before lock add", async () => {
   for(const bad of [rule("nightly/","after 3 days"),rule("other/","after 30 days")]){

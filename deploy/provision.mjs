@@ -8,22 +8,28 @@ const LOCK_RULE="kit-release-lock";
 const MARK=name=>"CREATE TABLE IF NOT EXISTS _kit_scratch (name TEXT PRIMARY KEY); INSERT OR IGNORE INTO _kit_scratch SELECT '"+name+"' WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name <> '_kit_scratch' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\');";
 
 export function resourcesOf(release,backup,databases,workers=[]){
-  const buckets=(release.buckets||[]).filter(b=>b.create||b.lock).map(b=>{
+  const destinations=backup?.destinations||[];
+  const buckets=(release.buckets||[]).filter(b=>b.create||b.lock).flatMap(b=>{
     if(b.lock===undefined)return {name:b.name,create:true};
     if(b.lock==="indefinite")return {name:b.name,create:b.create===true,prefix:"",days:null};
     if(b.lock!=="backup")deny("R2 bucket "+b.name+": unknown lock "+b.lock);
-    const d=(backup?.destinations||[]).find(x=>x.bucket===b.name);
-    if(!d?.prefix||!Number.isInteger(d.object_lock_days)||d.object_lock_days<1)
+    const own=destinations.filter(x=>x.bucket===b.name); // each one is checked: a lock on one prefix says nothing about the next
+    if(!own.length||own.some(d=>!d.prefix||!Number.isInteger(d.object_lock_days)||d.object_lock_days<1))
       deny('R2 bucket '+b.name+': lock "backup" needs a destination with this bucket, a prefix and object_lock_days in backup.config.json');
-    return {name:b.name,create:b.create===true,prefix:d.prefix,days:d.object_lock_days};
+    return own.map(d=>({name:b.name,create:b.create===true,prefix:d.prefix,days:d.object_lock_days}));
   });
+  // A platform that runs its own backup promises the lock; with another runner (before the backup Worker) this release provisions nothing.
+  if(backup?.runner==="cloudflare")for(const d of destinations)
+    if(d.object_lock_days&&!(release.buckets||[]).some(b=>b.name===d.bucket&&b.lock))
+      deny("R2 bucket "+d.bucket+' has object_lock_days in backup.config.json and no lock "backup" in release.json: the lock would never be checked');
   const name=backup?.scratch_database;
+  if(name&&!/^[a-z0-9][a-z0-9-]*$/.test(name))deny("scratch_database name is not a plain database name");
   const scratch=name?databases.find(d=>d.name===name)??deny("scratch_database "+name+" is not a released D1"):null;
   // the restore test empties it: it may not be backed up, shared, bound elsewhere or migrated
   if(scratch){
     if((backup.sources||[]).some(s=>s.kind==="d1"&&(s.name===scratch.name||s.database_id===scratch.id)))deny("scratch_database "+scratch.name+" is a backup source: the restore test would empty it");
     const bound=workers.filter(w=>w.databases.some(d=>d.name===scratch.name||d.id===scratch.id));
-    if(databases.some(d=>d.name!==scratch.name&&d.id===scratch.id)||bound.length>1||bound.some(w=>w.databases.some(d=>d.id===scratch.id&&d.migrations_named)))
+    if(databases.some(d=>d.name!==scratch.name&&d.id===scratch.id)||bound.length>1||bound.some(w=>w.config!==backup.worker||w.databases.some(d=>d.id===scratch.id&&d.migrations_named)))
       deny("scratch_database "+scratch.name+" is a live database: it is shared, bound by another Worker or has migrations");
   }
   return {buckets,scratch:scratch&&{name:scratch.name,id:scratch.id}};
@@ -51,9 +57,20 @@ export async function provision({resources,allowCreate=[],wr,evidence,save,signa
     catch(e){ deny("D1 "+scratch.name+" does not exist or cannot be read: "+String(e.message).slice(0,200)); }
     if(info.name!==undefined&&info.name!==scratch.name)deny("the D1 of "+scratch.name+" is named "+info.name);
     if(info.uuid!==scratch.id)deny("the D1 named "+scratch.name+" is not the id in the wrangler config");
-    await write(["d1","execute",scratch.name,"--remote","--yes","--command",MARK(scratch.name)]);
-    const rows=JSON.parse(await read(["d1","execute",scratch.name,"--remote","--yes","--json","--command","SELECT name FROM _kit_scratch"]))?.[0]?.results;
-    if(!rows?.some(r=>r.name===scratch.name))deny("D1 "+scratch.name+" holds tables and no marker: it is not taken as a scratch database");
+    const names=async sql=>{
+      const rows=JSON.parse(await read(["d1","execute",scratch.name,"--remote","--yes","--json","--command",sql]))?.[0]?.results;
+      return Array.isArray(rows)?rows.map(r=>r.name):deny("cannot read D1 "+scratch.name);
+    };
+    const tables=()=>names("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'");
+    const marked=async()=>(await tables()).includes("_kit_scratch")&&(await names("SELECT name FROM _kit_scratch")).includes(scratch.name);
+    if(!(await marked())){
+      // looked at before it is written to: a database with tables of its own is refused untouched
+      const refuse=()=>deny("D1 "+scratch.name+" holds tables and no marker: it is not taken as a scratch database");
+      if((await tables()).some(t=>t!=="_kit_scratch"))refuse();
+      await write(["d1","execute",scratch.name,"--remote","--yes","--command",MARK(scratch.name)]);
+      if(!(await marked()))refuse();
+      evidence.marked_scratch=scratch.name; save();
+    }
   }
   const exists=async name=>{
     try{ await read(["r2","bucket","info",name,"--json"]); return true; }
@@ -64,6 +81,7 @@ export async function provision({resources,allowCreate=[],wr,evidence,save,signa
     if(!(await exists(b.name))){
       if(!b.create||!allowed)deny("R2 bucket "+b.name+" does not exist: creating it needs create in release.json and --allow-create "+b.name);
       await write(["r2","bucket","create",b.name]);
+      (evidence.created_buckets??=[]).push(b.name); save();
       if(!(await exists(b.name)))deny("R2 bucket "+b.name+" does not exist after create");
     }
     if(b.days===undefined)continue;

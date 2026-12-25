@@ -46,7 +46,7 @@ export function readToml(text,where){
   };
   // Items up to `close` on this line, comma separated, a trailing comma allowed.
   const list=(close,item)=>{ while(!eat(close)){ item(); if(!eat(",")){ if(!eat(close))refuse("expected "+close); return; } } };
-  // The one inline table accepted: an entry of the top-level `routes` array, which the platform's configs declare that way.
+  // The first inline table accepted: an entry of the top-level `routes` array, which the platform's configs declare that way.
   const route=()=>{
     if(!eat("{"))return scalar();
     const entry={};
@@ -70,7 +70,7 @@ export function readToml(text,where){
       if(close.length!==open.length)refuse("table header");
       if(name.split(".").includes("__proto__")||head==="env"||Object.hasOwn(doc.top,head))refuse("table "+name);
       // What the controller reads exists in one shape only.
-      if(["d1_databases","r2_buckets","services","workflows"].includes(head)&&!(array&&name===head))refuse("table "+name);
+      if(["d1_databases","r2_buckets","services","workflows","ratelimits"].includes(head)&&!(array&&name===head))refuse("table "+name);
       if(head==="limits"&&!(!array&&name===head))refuse("table "+name);
       if(head==="triggers"&&!(!array&&name===head))refuse("table "+name);
       table={};
@@ -86,7 +86,7 @@ export function readToml(text,where){
     const assign=ASSIGN.exec(line)??refuse("line");
     const key=assign[1];
     at=assign[0].length;
-    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers","workflows","limits"].includes(key))refuse("key "+key);
+    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers","workflows","limits","ratelimits"].includes(key))refuse("key "+key);
     const inRoutes=table===doc.top&&key==="routes";
     // The second inline table accepted: `props = { caller = "..." }` of a [[services]] entry (a named entrypoint's caller).
     if(key==="props"&&doc.arrays.services?.includes(table)&&eat("{")){
@@ -97,6 +97,8 @@ export function readToml(text,where){
       if(typeof caller!=="string"||!eat("}"))refuse("props takes only caller");
       set(table,key,{caller}); end(); continue;
     }
+    // The third: `simple = { limit = n, period = n }` of a [[ratelimits]] entry.
+    if(key==="simple"&&doc.arrays.ratelimits?.includes(table)){ space(); if(line[at]!=="{")refuse("simple"); set(table,key,route()); end(); continue; }
     if(eat("[")){
       space();
       if(inRoutes&&(at===line.length||line[at]==="#")){ routes=[]; comma=true; set(table,key,routes); continue; }
@@ -115,7 +117,7 @@ export function readToml(text,where){
 const ALLOWED={
   top:["name","main","compatibility_date","compatibility_flags","workers_dev","preview_urls","routes"],
   tables:["assets","browser","limits","observability","triggers","vars","previews.vars"],
-  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations","workflows"]
+  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations","workflows","ratelimits"]
 };
 
 /** The few facts a release takes from one config. */
@@ -134,6 +136,11 @@ function workerFacts(text,where){
   for(const w of arrays.workflows??[]){
     if(Object.keys(w).sort().join()!=="binding,class_name,name")refuse("workflows take name, binding, class_name");
     if(!string(w.name)?.startsWith(PROJECT+"-"))refuse("workflow "+w.name+" does not carry the prefix "+PROJECT+"-");
+  }
+  for(const l of arrays.ratelimits??[]){
+    if(Object.keys(l).sort().join()!=="name,namespace_id,simple"||!string(l.name)||!string(l.namespace_id))refuse("ratelimits take name, namespace_id, simple");
+    const {limit,period}=l.simple;
+    if(Object.keys(l.simple).sort().join()!=="limit,period"||!Number.isInteger(limit)||limit<1||![10,60].includes(period))refuse("a rate limit takes a limit of at least 1 and a period of 10 or 60 seconds");
   }
   const names=[...Object.keys(top),...Object.keys(tables),...Object.keys(arrays)];
   const routes=names.some(n=>/^routes?(\.|$)/.test(n));
