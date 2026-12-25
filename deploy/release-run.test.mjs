@@ -245,3 +245,22 @@ test("a first deployment made ahead of the migrations stops them when its secret
  assert.ok(!r.calls.some(c=>c.startsWith("migrate")||c.startsWith("versions deploy")));
  assert.deepEqual(r.evidence.left_deployed,[MAIL]);
 });
+test("an existing Worker's declared routes and crons are applied after every activation and before the smoke",async()=>{
+ const holders=workers.filter(w=>w.name!==SIGNER&&(w.routes||w.crons));
+ assert.ok(holders.some(w=>w.routes)&&holders.some(w=>w.crons)&&holders.length<names.length-1,"the fixture has Workers with and without triggers");
+ let before;
+ const seen=[],r=await run({onCall:c=>seen.push(c),smoke:async()=>{before=[...seen];return {identity:{}};}});
+ assert.equal(r.outcome,"released");
+ const applied=r.calls.filter(c=>c.startsWith("triggers"));
+ assert.deepEqual(applied,holders.map(w=>"triggers "+w.config));
+ assert.ok(r.calls.indexOf(applied[0])>r.calls.findLastIndex(c=>c.startsWith("versions deploy")),"a new route never reaches the old version");
+ assert.deepEqual(before.filter(c=>c.startsWith("triggers")),applied,"the smoke sees them");
+ assert.deepEqual(r.evidence.triggers,holders.map(w=>w.name));
+});
+test("a trigger that cannot be applied rolls every activated Worker back and names it",async()=>{
+ const web=cfg("opentamin-web"),r=await run({failOn:"triggers "+web});
+ assert.equal(r.outcome,"rolled-back");
+ assert.match(r.evidence.failure,/boom triggers/);
+ assert.ok(r.evidence.triggers.includes("opentamin-web"),"attempted counts as changed");
+ assert.equal(r.calls.filter(c=>c.startsWith("versions deploy")).length,2*(names.length-1),"activated and restored");
+});
