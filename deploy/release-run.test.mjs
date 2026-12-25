@@ -50,7 +50,7 @@ test("an identity for an absent Worker, a flag naming the site, or a wrong prior
  await assert.rejects(()=>priorInventory(workers,{...blind,readOrigin:async()=>404}),/no live identity opentamin-web/);
  for(const flag of ["allowFirst","recoverFirst"])await assert.rejects(()=>inventory({},{[flag]:[site]}),/site Worker/);
  const prior=await inventory();
- const refused=(set,message)=>assert.rejects(()=>rollout({workers,databases,prior:set,evidence:{},wr:()=>assert.fail("wrangler ran"),save:()=>{},step:()=>{}}),message);
+ const refused=(set,message)=>assert.rejects(()=>rollout({workers,databases,resources:{buckets:[],scratch:null},prior:set,evidence:{},wr:()=>assert.fail("wrangler ran"),save:()=>{},step:()=>{}}),message);
  await refused({...prior,"opentamin-ghost":prior[MAIL]},/not declared in release.json: opentamin-ghost/);
  await refused(Object.fromEntries(Object.entries(prior).filter(([n])=>n!==MAIL)),/declared Worker missing: opentamin-mail-sender/);
 });
@@ -86,7 +86,7 @@ async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,o
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
  };
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
- const outcome=await rollout({workers:set,databases,prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
+ const outcome=await rollout({workers:set,databases,resources:{buckets:[],scratch:null},prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
   signal,smoke:smoke??(async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};})});
  return {outcome,calls,trace,evidence,saved};
 }

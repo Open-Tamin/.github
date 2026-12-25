@@ -140,3 +140,12 @@ The listing is `secretNames()` in `deploy/release-run.mjs`: `wrangler secret lis
 **Setting a missing one** is the owner's act: `wrangler secret put <name> --name <worker>`. When the latest uploaded version is not the deployed one, wrangler 4.158.0 answers code 10215 and points to `wrangler versions secret put <name> --name <worker>`, which creates an undeployed version from the latest one. Not verified against Cloudflare: whether `secret list` then reports that name before the version is deployed, and whether the next release's `versions upload` carries it. If the release still refuses after the second command, that is why.
 
 `generated_secrets` name no Worker, so a non-empty list is refused. Secrets that only the monitor's policy declares (the platform's `resilience.json`) are not derived here.
+
+## Declared resources exist before a release counts
+
+`provision.mjs` runs inside `rollout()` right after the declared-secret check and before any upload, on every release. A runner passes it `capsuleRelease(dir).resources` and `--allow-create <name>` values; without resources the release refuses.
+
+- A bucket with `lock` in `release.json` must be locked on the prefix, and for the days, that `backup.config.json` declares; bucket and lock are read back. A missing, shorter, disabled or differently prefixed lock refuses. Only `--allow-create <name>` creates the bucket or adds the rule. Nothing is deleted or shortened. The lock does not restrain whoever holds the deploy token: they can remove the rule.
+- The restore test's scratch D1 (`scratch_database`) is created once by the owner (`wrangler d1 create`), as a declared release action, and its id committed. The id must exist and carry the declared name; the placeholder id refuses. No migration is applied to it.
+
+The nightly backup is the `opentamin-backup` Worker the platform declares; this repository renders no GitHub backup workflow.

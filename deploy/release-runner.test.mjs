@@ -72,7 +72,7 @@ const wr=retrying((args,options)=>{
 },{signal:stop.signal});
 await recorded({evidence,save,signal:stop.signal},async()=>{
  const prior=Object.fromEntries(workers.map(w=>[w.name,{version,commit:"b".repeat(40)}]));
- await rollout({workers,databases,prior,bundles:{},sha:"a".repeat(40),handoff:"1/1",evidence,save,step:()=>{},signal:stop.signal,
+ await rollout({workers,databases,resources:{buckets:[],scratch:null},prior,bundles:{},sha:"a".repeat(40),handoff:"1/1",evidence,save,step:()=>{},signal:stop.signal,
   wr:async(args,options)=>args[1]==="upload"?(await wr(args,options),"Worker Version ID: "+version):wr(args,options),
   smoke:async()=>({identity:{}})});
 });

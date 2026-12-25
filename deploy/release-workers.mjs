@@ -1,6 +1,7 @@
 // The one derivation of what a release deploys: the platform's release.json `workers[]` and the wrangler config each entry names.
 // No Worker or database list is written by hand in this repository or in a release runner. Read-only: no network, no writes.
-import {readFileSync,readdirSync,realpathSync} from "node:fs";
+import {existsSync,readFileSync,readdirSync,realpathSync} from "node:fs";
+import {resourcesOf} from "./provision.mjs";
 import {join,posix} from "node:path";
 export const CONTROLLER=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
 export const PROJECT=CONTROLLER.project;
@@ -69,7 +70,8 @@ export function readToml(text,where){
       if(close.length!==open.length)refuse("table header");
       if(name.split(".").includes("__proto__")||head==="env"||Object.hasOwn(doc.top,head))refuse("table "+name);
       // What the controller reads exists in one shape only.
-      if(["d1_databases","r2_buckets","services"].includes(head)&&!(array&&name===head))refuse("table "+name);
+      if(["d1_databases","r2_buckets","services","workflows"].includes(head)&&!(array&&name===head))refuse("table "+name);
+      if(head==="limits"&&!(!array&&name===head))refuse("table "+name);
       if(head==="triggers"&&!(!array&&name===head))refuse("table "+name);
       table={};
       if(array){
@@ -84,8 +86,17 @@ export function readToml(text,where){
     const assign=ASSIGN.exec(line)??refuse("line");
     const key=assign[1];
     at=assign[0].length;
-    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers"].includes(key))refuse("key "+key);
+    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers","workflows","limits"].includes(key))refuse("key "+key);
     const inRoutes=table===doc.top&&key==="routes";
+    // The second inline table accepted: `props = { caller = "..." }` of a [[services]] entry (a named entrypoint's caller).
+    if(key==="props"&&doc.arrays.services?.includes(table)&&eat("{")){
+      space(); const m=ASSIGN.exec(line.slice(at))??refuse("key");
+      if(m[1]!=="caller")refuse("props."+m[1]);
+      at+=m[0].length;
+      const caller=scalar();
+      if(typeof caller!=="string"||!eat("}"))refuse("props takes only caller");
+      set(table,key,{caller}); end(); continue;
+    }
     if(eat("[")){
       space();
       if(inRoutes&&(at===line.length||line[at]==="#")){ routes=[]; comma=true; set(table,key,routes); continue; }
@@ -103,8 +114,8 @@ export function readToml(text,where){
 // (account_id, [build], [alias], [define], [unsafe], tsconfig and the like) is never accepted unreviewed.
 const ALLOWED={
   top:["name","main","compatibility_date","compatibility_flags","workers_dev","preview_urls","routes"],
-  tables:["assets","browser","observability","triggers","vars","previews.vars"],
-  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations"]
+  tables:["assets","browser","limits","observability","triggers","vars","previews.vars"],
+  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations","workflows"]
 };
 
 /** The few facts a release takes from one config. */
@@ -114,9 +125,16 @@ function workerFacts(text,where){
   for(const [kind,names] of [["top",Object.keys(top)],["tables",Object.keys(tables)],["arrays",Object.keys(arrays)]])
     for(const n of names)if(!ALLOWED[kind].includes(n))deny("wrangler_key_not_allowed: "+n+" in "+where);
   const string=value=>value===undefined||typeof value==="string"?value:refuse("expected a string");
-  const databases=(arrays.d1_databases??[]).map(d=>({name:string(d.database_name),id:string(d.database_id),migrations_dir:string(d.migrations_dir)??"migrations"}));
+  const databases=(arrays.d1_databases??[]).map(d=>({name:string(d.database_name),id:string(d.database_id),migrations_dir:string(d.migrations_dir)??"migrations",migrations_named:d.migrations_dir!==undefined}));
   const buckets=(arrays.r2_buckets??[]).map(b=>string(b.bucket_name));
   const services=(arrays.services??[]).map(x=>string(x.service));
+  // a caller prop names the Worker that holds the binding, never another
+  for(const x of arrays.services??[])if(x.props&&x.props.caller!==top.name)refuse("props.caller is not this Worker");
+  for(const [k,v] of Object.entries(tables.limits??{}))if(!["cpu_ms","subrequests"].includes(k)||!Number.isInteger(v))refuse("limits takes cpu_ms and subrequests");
+  for(const w of arrays.workflows??[]){
+    if(Object.keys(w).sort().join()!=="binding,class_name,name")refuse("workflows take name, binding, class_name");
+    if(!string(w.name)?.startsWith(PROJECT+"-"))refuse("workflow "+w.name+" does not carry the prefix "+PROJECT+"-");
+  }
   const names=[...Object.keys(top),...Object.keys(tables),...Object.keys(arrays)];
   const routes=names.some(n=>/^routes?(\.|$)/.test(n));
   const crons=tables.triggers?.crons??null;
@@ -218,7 +236,7 @@ export function releaseDatabases(releaseDoc,workers){
   }
   return declared.map(name=>{
     const bound=bindings.filter(b=>b.name===name);
-    const owner=bound.find(b=>migrationsPath(b).held)??bound[0];
+    const owner=bound.find(b=>b.migrations_named&&migrationsPath(b).held)??bound.find(b=>migrationsPath(b).held)??bound[0];
     if(!owner)deny("D1 declared in release.json but bound by no Worker: "+name);
     return {name,id:owner.id,config:owner.config};
   });
@@ -248,7 +266,9 @@ export function releaseBundles(capsuleDir,workers){
 export function capsuleRelease(dir){
   const release=JSON.parse(readFileSync(inside(dir,"release.json"),"utf8"));
   const workers=releaseWorkers(release,path=>readFileSync(inside(dir,path),"utf8"));
-  return {release,workers,databases:releaseDatabases(release,workers)};
+  const databases=releaseDatabases(release,workers);
+  const backup=existsSync(join(dir,"backup.config.json"))?JSON.parse(readFileSync(inside(dir,"backup.config.json"),"utf8")):null;
+  return {release,workers,databases,resources:resourcesOf(release,backup,databases)};
 }
 
 const WORKER_ABSENT=/"code":\s*10007\b/;
