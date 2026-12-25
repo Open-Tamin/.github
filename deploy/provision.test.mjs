@@ -82,3 +82,8 @@ test("a placeholder database id is never written into the reviewed projection",(
   const workers=[{name:"opentamin-web",origin:"https://opentamin.com",secrets:[]},{name:"opentamin-monitor",origin:"https://opentamin-monitor.tcommerce.workers.dev",secrets:[]}];
   assert.throws(()=>projectedWorkers(projection(workers,"a".repeat(40),databases(ZERO)),"https://opentamin.com"),/not valid/);
 });
+
+test("the central nightly backup workflow is gone: the platform's backup Worker is the only runner", async()=>{
+  const {existsSync}=await import("node:fs");
+  assert.equal(existsSync(new URL("../.github/workflows/backup-opentamin.yml",import.meta.url)),false);
+});
