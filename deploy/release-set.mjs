@@ -5,6 +5,7 @@
 import {readFileSync,writeFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {PLACEHOLDER_D1} from "./provision.mjs";
 import {capsuleRelease,CONTROLLER,PROJECT,SECRET_NAME,SUBDOMAIN,UUID} from "./release-workers.mjs";
 
 export const SCHEMA="opentamin.release-set.v1";
@@ -21,7 +22,7 @@ export function projectedWorkers(doc,siteOrigin){
   const row=w=>typeof w?.name==="string"&&w.name.startsWith(PROJECT+"-")&&/^[a-z0-9-]+$/.test(w.name)&&(w.role===null)!==(w.origin===null)&&
     (w.role===null?w.origin===siteOrigin||w.origin==="https://"+w.name+"."+SUBDOMAIN+".workers.dev":typeof w.role==="string"&&w.role.length>0);
   const db=doc?.databases;
-  if(!Array.isArray(db)||!db.every(d=>typeof d?.name==="string"&&d.name.startsWith(PROJECT+"-")&&UUID.test(d.id||""))||
+  if(!Array.isArray(db)||!db.every(d=>typeof d?.name==="string"&&d.name.startsWith(PROJECT+"-")&&UUID.test(d.id||"")&&d.id!==PLACEHOLDER_D1)||
      !unique(db.map(d=>d.name))||!unique(db.map(d=>d.id)))deny();
   if(doc?.schema!==SCHEMA||!/^[a-f0-9]{40}$/.test(doc.source_sha||"")||!Array.isArray(rows)||!rows.every(row)||
      !unique(rows.map(w=>w.name))||!unique(rows.map(w=>w.role).filter(r=>r!==null))||!unique(rows.map(w=>w.origin).filter(o=>o!==null))||

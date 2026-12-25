@@ -149,6 +149,7 @@ jobs:
           import tomllib
           workers=[line.strip().split(":",1) for line in (pathlib.Path(os.environ["RUNNER_TEMP"])/"release-workers.txt").read_text().splitlines()]
           paths=["site",".release/seal.json","release.json","surfaces.json","package-lock.json"]
+          if pathlib.Path("backup.config.json").is_file(): paths.append("backup.config.json")
           for name,config in workers:
               paths.append(config)
               cfg=tomllib.loads(pathlib.Path(config).read_text())

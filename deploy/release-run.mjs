@@ -1,5 +1,6 @@
 // The release runner's decisions: what each Worker can return to, and the prepare, migrate, activate, smoke, rollback order.
 // Cloudflare, wrangler and the live site are injected; a runner only wires them.
+import {provision} from "./provision.mjs";
 import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
 import {existsSync,readFileSync,realpathSync} from "node:fs";
@@ -81,7 +82,7 @@ async function requireSecrets(list,{wr,evidence,save,signal}){
 export const checkSecrets=(workers,{prior,...io})=>requireSecrets(workers.filter(w=>prior[w.name].first_deployment!==true),io);
 
 /** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted; evidence.interrupted marks a signal); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
-export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal}){
+export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal,resources,allowCreate=[]}){
   assertDeclared(workers,Object.keys(prior));
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
@@ -112,7 +113,9 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const bound=w=>w.services.every(n=>exists.has(n)||!workers.some(x=>x.name===n));
   evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
-    await checkSecrets(workers,{prior,wr,evidence,save,signal}); // before anything is uploaded, deployed, migrated or activated
+    await checkSecrets(workers,{prior,wr,evidence,save,signal});
+    await provision({resources,allowCreate,wr,evidence,save,signal}); // bucket, lock and scratch D1, read back, every release
+    // before anything is uploaded, deployed, migrated or activated
     for(const w of workers){
       if(!bound(w)||waits(w))continue;
       if(first(w)){ await create(w); exists.add(w.name); }
@@ -121,6 +124,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     step("versions prepared (inactive)",prepared); save();
     // Additive migrations; the backups taken before are the restore path.
     for(const db of databases){
+      if(db.name===resources.scratch?.name)continue; // emptied by each restore test: it has no schema of its own
       await proceed();
       const out=await wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
       step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
