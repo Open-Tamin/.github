@@ -139,6 +139,14 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
       await activate(w,prepared[w.name],"release "+sha);
     }
     step("activated",{at:new Date(activatedAt).toISOString()});
+    // An uploaded version carries neither routes nor crons (only a first `wrangler deploy` applies them): the declared ones are applied
+    // here, after every activation, so a new route never reaches a version that does not know it. A rollback leaves them in place.
+    for(const w of versioned.filter(x=>x.routes||x.crons)){
+      await proceed();
+      (evidence.triggers??=[]).push(w.name); save(); // attempted counts as changed
+      await wr(["triggers","deploy","-c",w.config]);
+    }
+    step("triggers applied",{workers:evidence.triggers??[]});
     await proceed();
     const interrupted=new Promise((_,reject)=>signal?.addEventListener("abort",()=>reject(Error("interrupted by "+signal.reason)),{once:true}));
     const result=await Promise.race([smoke(sha,{workers,activatedAt,priorCommits:Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]))}),interrupted]);
