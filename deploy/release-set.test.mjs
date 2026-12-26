@@ -58,7 +58,7 @@ async function auditCli({tree=services,silent=false}={}){
   await new Promise(done=>server.listen(0,"127.0.0.1",done));
   const preload=join(dir,"stub.mjs");
   writeFileSync(preload,'const real=globalThis.fetch;globalThis.fetch=(url,o={})=>{const u=new URL(url);return real("http://127.0.0.1:'+server.address().port+'"+u.pathname+u.search,{...o,headers:{"x-stub-host":u.hostname}});};');
-  const child=spawn(process.execPath,["--import",preload,fileURLToPath(new URL("./live-preflight.mjs",import.meta.url))],{cwd:dir,env:{...process.env,...env},timeout:30000});
+  const child=spawn(process.execPath,["--import",preload,fileURLToPath(new URL("./live-preflight.mjs",import.meta.url)),"--once"],{cwd:dir,env:{...process.env,...env},timeout:30000});
   let out="";child.stdout.on("data",d=>out+=d);
   const code=await new Promise(done=>child.on("close",done));
   return {code,report:JSON.parse(out)};

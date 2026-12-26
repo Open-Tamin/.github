@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {inspectEstate} from "./live-preflight.mjs";
+import {inspectEstate,settledAudit} from "./live-preflight.mjs";
 import {CONFIG} from "./opentamin.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {RELEASE,readFixture} from "./release-fixture.mjs";
@@ -97,6 +97,25 @@ test("read-only workflow has no production runtime secret injection or obsolete 
  assert.deepEqual(CONFIG.runtime_secret_observation.bindings,[{worker:"opentamin-web",name:"KISH_VIDEO_PASSWORD"}]);
  assert.doesNotMatch(yaml,/secrets\.(?:OPS_NOTIFY_TO|KISH_ACCESS_PASSWORD|KISH_SESSION_SECRET|KISH_VIDEO_PASSWORD)/);
  assert.equal(CONFIG.release_execution.automatic_mutation,false);
+});
+
+test("the audit reads the live site every day, not the code of a merge",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const yaml=readFileSync(new URL("../.github/workflows/opentamin-live-preflight.yml",import.meta.url),"utf8");
+ assert.doesNotMatch(yaml,/^  push:/m,"a merge here changes no live Worker");
+ assert.match(yaml,/^  schedule:\n    - cron: "/m);assert.match(yaml,/^  workflow_dispatch:/m);
+});
+
+test("a release in flight is read again; a revision that stays mixed, or any other finding, is red",async()=>{
+ const mixed="public Worker revisions are inconsistent or unavailable",run=async(answers,o)=>{
+  let n=0;const waits=[];
+  const report=await settledAudit(async()=>{const publicReasons=answers[Math.min(n++,answers.length-1)];return {publicReasons,publicOk:!publicReasons.length};},{tries:3,waitMs:7,sleep:async ms=>{waits.push(ms);},...o});
+  return {ok:report.publicOk,readings:report.readings,waits};
+ };
+ assert.deepEqual(await run([[]]),{ok:true,readings:1,waits:[]});
+ assert.deepEqual(await run([[mixed],["production monitor is not healthy"],[]]),{ok:true,readings:3,waits:[7,7]});
+ assert.deepEqual(await run([[mixed]]),{ok:false,readings:3,waits:[7,7]});
+ assert.deepEqual(await run([[mixed,"protected surface kish entry not proven as required password form"]]),{ok:false,readings:1,waits:[]});
 });
 
 test("healthy public audit does not manufacture private estate proof or release authority",async()=>{
