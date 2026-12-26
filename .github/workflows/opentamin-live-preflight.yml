@@ -1,5 +1,5 @@
 name: OpenTamin live T0 estate audit
-# It asks the live site, so it runs on a clock and after a release (dispatch), never because this repository's code changed: a merge
+# It asks the live site, so it runs on a clock, or when someone starts it, never because this repository's code changed: a merge
 # during a release found the Workers half moved and was red for nothing (2026-12-20, 12-22, 12-26 twice).
 on:
   schedule:

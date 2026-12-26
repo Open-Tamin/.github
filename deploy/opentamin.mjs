@@ -10,7 +10,7 @@ const HEX40=/^[a-f0-9]{40}$/;
 const deny=(message)=>{ throw Error("T=0 DENIED: "+message); };
 async function readUrl(url,fetcher) {
   const res=await fetcher(url,{method:"GET",redirect:"error",headers:{"cache-control":"no-cache"},signal:AbortSignal.timeout(12000)});
-  const bytes=Buffer.from(await res.arrayBuffer()),body=bytes.toString("utf8");
+  const bytes=Buffer.from(await res.arrayBuffer()),body=new TextDecoder().decode(bytes);
   let json=null;
   try { json=JSON.parse(body); } catch {}
   return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,head:bytes.subarray(0,16).toString("hex"),hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:missingMarkers(new URL(url).pathname,body)};

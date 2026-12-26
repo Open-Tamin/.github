@@ -116,6 +116,9 @@ test("a release in flight is read again; a revision that stays mixed, or any oth
  assert.deepEqual(await run([[mixed],["production monitor is not healthy"],[]]),{ok:true,readings:3,waits:[7,7]});
  assert.deepEqual(await run([[mixed]]),{ok:false,readings:3,waits:[7,7]});
  assert.deepEqual(await run([[mixed,"protected surface kish entry not proven as required password form"]]),{ok:false,readings:1,waits:[]});
+ // one read that failed on the way through does not end the wait; the same finding twice running does
+ assert.deepEqual(await run([[mixed],["cannot be read"],[]]),{ok:true,readings:3,waits:[7,7]});
+ assert.deepEqual(await run([[mixed],["cannot be read"],["cannot be read"],[]],{tries:9}),{ok:false,readings:3,waits:[7,7]});
 });
 
 test("healthy public audit does not manufacture private estate proof or release authority",async()=>{
