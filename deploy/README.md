@@ -127,9 +127,9 @@ Health is judged only by a monitor run of the candidate (2026-12-20). `/api/heal
 
 ## The landing's links, asked before the release writes anything — 2026-12-26
 
-The release of platform `e447b33` was activated and rolled back within the same run: the smoke still demanded three JSON addresses (`/api/finance/catalogue` and the two samples) as links on the landing. The new landing sends a visitor to `/sandbox/`, which runs all three. The landing must now carry `/sandbox/`; the three APIs stay checked, each by its own entry with its schema.
+The release of platform `e447b33` was activated and rolled back within the same run: the smoke still demanded three JSON addresses (`/api/finance/catalogue` and the two samples) as links on the landing. The new landing sends a visitor to `/sandbox/`, which runs all three. The landing must now carry `/sandbox/`, and that page must offer all three; the three APIs stay checked, each by its own entry with its schema.
 
-Running the whole smoke against the new version on one machine found two more stale demands, corrected here: the manifest's icon is compared by its file, so the cache version after it is accepted; `/portfolio/` is the financing map, asked for its title and its legal line (`requiredText`) instead of the parts of the page it replaced.
+Running the whole smoke against the new version on one machine found two more stale demands, corrected here: the manifest's icon is compared by its file, so the cache version after it is accepted; `/portfolio/` is the financing map, asked for its title, its legal line and the map itself (`requiredText`) instead of the parts of the page it replaced.
 
 A demand on a page that the sealed build holds is now asked of that build first: `sealedPageProblems` reads the capsule's `site/` with the smoke's own list, and the runner stops, verify-only included, before any backup, migration or upload. A page a Worker writes has no file there and is asked by the live smoke, as before.
 

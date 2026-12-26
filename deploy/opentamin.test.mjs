@@ -21,7 +21,6 @@ function mocked(url){
  if(contract?.requiredIds)return new Response(contract.requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":contract.contentType}});
  if(contract?.requiredText)return new Response(contract.requiredText.join(""),{headers:{"content-type":contract.contentType}});
  if(contract?.requiredJson)return Response.json(contract.requiredJson);
- if(path==="/sandbox/")return new Response("sample tools",{headers:{"content-type":"text/html"}});
  if(path.startsWith("/fonts/"))return new Response("font",{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
 }
@@ -190,7 +189,7 @@ test("the smoke's demands on pages are asked of the sealed site before anything 
 test("the landing is asked for pages, never for a JSON address: the sample tools are opened from /sandbox/ and each API is its own check",()=>{
  const links=CONFIG.smoke.find(c=>c.id==="root").requiredLinks;
  assert.ok(links.includes("/sandbox/"));assert.deepEqual(links.filter(h=>h.startsWith("/api/")),[]);
- for(const p of ["/api/finance/catalogue","/api/finance/sandbox/project","/api/finance/sandbox/invoice"])assert.ok(CONFIG.smoke.some(c=>c.path===p&&c.requiredJson),p);
+ for(const p of ["/api/finance/catalogue","/api/finance/sandbox/project","/api/finance/sandbox/invoice"]){assert.ok(CONFIG.smoke.some(c=>c.path===p&&c.requiredJson),p);assert.ok(CONFIG.smoke.find(c=>c.id==="sandbox").requiredText.includes('data-sandbox-run="'+p+'"'),p);}
 });
 
 test("every link the landing must carry is opened: a server error behind a required link fails the release even when the link is present (workspace 1101, 2026-12-19)",async()=>{

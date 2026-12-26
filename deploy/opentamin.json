@@ -60,7 +60,19 @@
       "contentType": "text/html",
       "requiredText": [
         "<h1>نقشه تأمین مالی ایران</h1>",
-        "این نقشه پیشنهاد سرمایه‌گذاری یا عرضه عمومی نیست."
+        "این نقشه پیشنهاد سرمایه‌گذاری یا عرضه عمومی نیست.",
+        "class=\"fmap\""
+      ]
+    },
+    {
+      "id": "sandbox",
+      "path": "/sandbox/",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredText": [
+        "data-sandbox-run=\"/api/finance/catalogue\"",
+        "data-sandbox-run=\"/api/finance/sandbox/project\"",
+        "data-sandbox-run=\"/api/finance/sandbox/invoice\""
       ]
     },
     {
