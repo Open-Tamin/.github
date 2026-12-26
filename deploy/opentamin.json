@@ -20,9 +20,7 @@
         "/portfolio/",
         "/workspace/",
         "/documentless/",
-        "/api/finance/catalogue",
-        "/api/finance/sandbox/project",
-        "/api/finance/sandbox/invoice"
+        "/sandbox/"
       ]
     },
     {
@@ -60,14 +58,21 @@
       "path": "/portfolio/",
       "status": 200,
       "contentType": "text/html",
-      "requiredIds": [
-        "portfolio-map",
-        "portfolio-search",
-        "portfolio-stage-legend",
-        "portfolio-card",
-        "portfolio-list",
-        "zoom-in",
-        "zoom-out"
+      "requiredText": [
+        "<h1>نقشه تأمین مالی ایران</h1>",
+        "این نقشه پیشنهاد سرمایه‌گذاری یا عرضه عمومی نیست.",
+        "class=\"fmap\""
+      ]
+    },
+    {
+      "id": "sandbox",
+      "path": "/sandbox/",
+      "status": 200,
+      "contentType": "text/html",
+      "requiredText": [
+        "data-sandbox-run=\"/api/finance/catalogue\"",
+        "data-sandbox-run=\"/api/finance/sandbox/project\"",
+        "data-sandbox-run=\"/api/finance/sandbox/invoice\""
       ]
     },
     {

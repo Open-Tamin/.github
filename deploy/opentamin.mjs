@@ -13,7 +13,17 @@ async function readUrl(url,fetcher) {
   const body=await res.text();
   let json=null;
   try { json=JSON.parse(body); } catch {}
-  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===new URL(url).pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href)])};
+  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:missingMarkers(new URL(url).pathname,body)};
+}
+const missingMarkers=(pathname,body)=>CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href),...(c.requiredText||[]).filter(text=>!body.includes(text)).map(text=>"text:"+text)]);
+/** The smoke's demands on pages, asked of the sealed site before anything is written: `read(file)` is a file of the capsule's site/, null
+ *  when it holds none (a Worker writes that page; only the smoke can ask it). The landing itself must be there. */
+export function sealedPageProblems(read){
+  return CONFIG.smoke.filter(c=>c.requiredIds||c.requiredLinks||c.requiredText).flatMap(c=>{
+    const path=new URL(c.path,CONFIG.origin).pathname,body=read(path.slice(1)+"index.html");
+    if(body===null)return c.id==="root"?["the sealed site has no landing"]:[];
+    return missingMarkers(path,body).map(m=>path+" lacks "+m);
+  });
 }
 // Identity of every Worker: the site's build response covers the Workers behind it, every other one answers /api/build at its
 // own origin (`own`, by name). `workers` is releaseWorkers(release.json, ...); the public audit, which cannot read the private
@@ -172,7 +182,7 @@ export async function smoke(sourceCommit,fetcher=fetch,{workers,priorCommits,clo
     if(c.contentType&&!String(r.contentType||"").includes(c.contentType))deny("smoke "+c.id+" MIME mismatch");
     if(r.missingMarkers.length)deny("smoke "+c.id+" missing declared controls or links: "+r.missingMarkers.join(", "));
     if(Object.entries(c.requiredJson||{}).some(([k,v])=>!r.json||!Object.hasOwn(r.json,k)||r.json[k]!==v))deny("smoke "+c.id+" JSON boundary mismatch");
-    if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>i.src==="/favicon.svg")))deny("smoke manifest content mismatch");
+    if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>typeof i?.src==="string"&&i.src.split("?")[0]==="/favicon.svg")))deny("smoke manifest content mismatch");
     if(c.id==="build"){
       const own=await readOwn(workers,base=>readUrl(base+"/api/build",fetcher));
       identity=releaseIdentity(r,own,workers);
