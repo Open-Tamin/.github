@@ -12,13 +12,13 @@ import {projection,projectedWorkers,assertProjected} from "./release-set.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {RELEASE,CONFIGS,NOW,readFixture,readNow} from "./release-fixture.mjs";
 
-const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40);
+const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40),KISH=CONFIG.protectedSurfaces.find(s=>s.id==="kish").anonymous;
 const signer="https://opentamin-backup-signer.tcommerce.workers.dev/api/build";
 const services={messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}};
 const audit=(tree,absent)=>inspectEstate({env,fetcher:async url=>{
  if(url===absent)return new Response("",{status:404});
  const path=new URL(url).pathname,entry=CONFIG.customer_acceptance.anonymous_entry,html={"content-type":"text/html"};
- if(path==="/kish/")return new Response('<input name="password">',{headers:html});
+ if(path===KISH.path)return new Response('<input name="password">',{status:KISH.status,headers:html});
  if(path==="/kish/assets/client.js")return new Response("",{status:403});
  if(path===entry.path)return new Response("<form "+entry.required_marker+"></form>",{status:entry.status,headers:html});
  return Response.json({commit:sha,services:tree,ok:true});
@@ -50,7 +50,7 @@ async function auditCli({tree=services,silent=false}={}){
   const send=(status,type,body)=>{res.writeHead(status,{"content-type":type});res.end(body);};
   if(path==="/api/build")return silent&&host.startsWith("opentamin-backup-signer.")?send(404,"text/plain",""):send(200,"application/json",JSON.stringify({commit:sha,services:tree}));
   if(path==="/api/health")return send(200,"application/json",'{"ok":true}');
-  if(path==="/kish/")return send(200,"text/html",'<input name="password">');
+  if(path===KISH.path)return send(KISH.status,"text/html",'<input name="password">');
   if(path===entry.path)return send(entry.status,"text/html","<form "+entry.required_marker+"></form>");
   return send(403,"text/plain","");
  });

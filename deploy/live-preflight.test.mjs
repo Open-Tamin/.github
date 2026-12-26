@@ -33,7 +33,8 @@ function fixture({exposed=false,healthUnavailable=false,missingZone=false,unread
   if(p==="/api/build")return json({commit:old,services:{messages:{commit:old},delivery:{commit:old},"kish-review":{commit:old}},private_untrusted:secret});
   if(p==="/api/health"){if(healthUnavailable)throw Error("network unavailable");return json({ok:false},503);}
   if(p===CONFIG.customer_acceptance.anonymous_entry.path)return new Response(customerEntryReady?'<form action="/workspace/sign-in/link"><input type="email"></form>':"unavailable",{status:customerEntryReady?401:503,headers:{"content-type":"text/html"}});
-  if(p==="/kish/")return new Response('<input name="password">',{headers:{"content-type":"text/html"}});
+  const kish=CONFIG.protectedSurfaces.find(s=>s.id==="kish").anonymous;
+  if(p===kish.path)return new Response('<input name="password">',{status:kish.status,headers:{"content-type":"text/html"}});
   if(p==="/kish/assets/client.js")return new Response("",{status:exposed?200:403});
   throw Error("unexpected route");
  };
