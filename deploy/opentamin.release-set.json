@@ -1,11 +1,16 @@
 {
   "schema": "opentamin.release-set.v1",
-  "source_sha": "da14656425e378729c892b4eddd52ba55fdbaad7",
+  "source_sha": "c2d8c325957fcabcfcba6d91749bae4068d123dc",
   "workers": [
     {
       "name": "opentamin-backup-signer",
       "role": null,
       "origin": "https://opentamin-backup-signer.tcommerce.workers.dev"
+    },
+    {
+      "name": "opentamin-backup",
+      "role": null,
+      "origin": "https://opentamin-backup.tcommerce.workers.dev"
     },
     {
       "name": "opentamin-mail-sender",
@@ -41,9 +46,17 @@
     {
       "name": "opentamin-monitor",
       "id": "899cb9a9-c2bd-4a36-a517-1b281461d6c9"
+    },
+    {
+      "name": "opentamin-backup-restore",
+      "id": "de0d1158-26b5-416c-8da8-18a137351a40"
     }
   ],
   "secrets": [
+    {
+      "worker": "opentamin-backup",
+      "name": "BACKUP_ENCRYPTION_KEY_STANDBY"
+    },
     {
       "worker": "opentamin-comms-engine",
       "name": "COMMS_RECIPIENT_KEY"

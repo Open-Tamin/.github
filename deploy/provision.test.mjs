@@ -88,6 +88,13 @@ test("the parser takes a rate limit in its one shape, and refuses its neighbours
     '[[r2_buckets]]\nbinding = "B"\nbucket_name = "opentamin-backups"\nsimple = { limit = 60, period = 60 }\n'])
     assert.throws(()=>derive(bad),/T=0 DENIED/,bad);
 });
+test("the parser takes a Secrets Store binding in its one shape, with the project's name, and refuses its neighbours",()=>{
+  const id="0123456789abcdef0123456789abcdef",store=(name,rest="",store_id=id)=>'[[secrets_store_secrets]]\nbinding = "BACKUP_ENCRYPTION_KEY"\nstore_id = "'+store_id+'"\nsecret_name = "'+name+'"\n'+rest;
+  derive(store("opentamin-backup-key-1"));
+  for(const bad of [store("other-backup-key-1"),store("opentamin-backup-key-1",'value = "x"\n'),store("opentamin-backup-key-1","","x"),'[[secrets_store_secrets]]\nbinding = "B"\nstore_id = "'+id+'"\n',
+    '[secrets_store_secrets]\nbinding = "B"\n',store("opentamin-backup-key-1").replace("BACKUP_ENCRYPTION_KEY","lower")])
+    assert.throws(()=>derive(bad),/T=0 DENIED/,bad);
+});
 test("a database's migrations belong to the config that names them, not to a copier of it",()=>{
   const w=(config,dir)=>({config,site:false,databases:[{name:"opentamin-monitor",id:ID,migrations_dir:dir??"migrations",migrations_named:dir!==undefined}]});
   assert.equal(releaseDatabases({databases:[{name:"opentamin-monitor"}]},[w("workers/backup/wrangler.toml"),w("workers/monitor/wrangler.toml","migrations")])[0].config,"workers/monitor/wrangler.toml");

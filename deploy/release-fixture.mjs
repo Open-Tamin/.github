@@ -33,3 +33,11 @@ export const CONFIGS={
   "wrangler.toml":toml("opentamin-web",false,flags+routes("opentamin.com"),'\n[assets]\ndirectory = "./site"\nrun_worker_first = ["/api/*"]\n',d1("opentamin-web","migrations"),r2("opentamin-kish-media"),services("comms-engine","kish-review","monitor"),crons("*/15 * * * *"),vars,'\n[previews.vars]\nMODE = "synthetic"\n')
 };
 export const readFixture=path=>{if(!(path in CONFIGS))throw Error("no config "+path);return CONFIGS[path];};
+// The platform as it is released from 2026-12-26: the six above and the backup Worker, with its scratch D1, its standby secret and its key store.
+const BACKUP="workers/backup/wrangler.toml",[SIGNER,...REST]=RELEASE.workers;
+export const NOW={...RELEASE,secrets:[{name:"BACKUP_ENCRYPTION_KEY_STANDBY",wrangler:BACKUP},...RELEASE.secrets],databases:[...RELEASE.databases,{name:"opentamin-backup-restore"}],
+ workers:[SIGNER,{wrangler:BACKUP,workers_dev:true},...REST]};
+const bound=(name,id)=>'\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "'+name+'"\ndatabase_id = "'+id+'"\n';
+const NOW_CONFIGS={...CONFIGS,[BACKUP]:toml("opentamin-backup",true,flags,crons("17 1 * * *"),services("backup-signer"),...Object.entries(D1_IDS).map(([n,id])=>bound(n,id)),bound("opentamin-backup-restore","de0d1158-26b5-416c-8da8-18a137351a40"),r2("opentamin-backups"),
+ '\n[[secrets_store_secrets]]\nbinding = "BACKUP_ENCRYPTION_KEY"\nstore_id = "578e043aefc342f7916fe274697cc1f9"\nsecret_name = "opentamin-backup-key-1"\n')};
+export const readNow=path=>{if(!(path in NOW_CONFIGS))throw Error("no config "+path);return NOW_CONFIGS[path];};

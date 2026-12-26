@@ -70,7 +70,7 @@ export function readToml(text,where){
       if(close.length!==open.length)refuse("table header");
       if(name.split(".").includes("__proto__")||head==="env"||Object.hasOwn(doc.top,head))refuse("table "+name);
       // What the controller reads exists in one shape only.
-      if(["d1_databases","r2_buckets","services","workflows","ratelimits"].includes(head)&&!(array&&name===head))refuse("table "+name);
+      if(["d1_databases","r2_buckets","services","workflows","ratelimits","secrets_store_secrets"].includes(head)&&!(array&&name===head))refuse("table "+name);
       if(head==="limits"&&!(!array&&name===head))refuse("table "+name);
       if(head==="triggers"&&!(!array&&name===head))refuse("table "+name);
       table={};
@@ -86,7 +86,7 @@ export function readToml(text,where){
     const assign=ASSIGN.exec(line)??refuse("line");
     const key=assign[1];
     at=assign[0].length;
-    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers","workflows","limits","ratelimits"].includes(key))refuse("key "+key);
+    if(table===doc.top&&["env","d1_databases","r2_buckets","services","triggers","workflows","limits","ratelimits","secrets_store_secrets"].includes(key))refuse("key "+key);
     const inRoutes=table===doc.top&&key==="routes";
     // The second inline table accepted: `props = { caller = "..." }` of a [[services]] entry (a named entrypoint's caller).
     if(key==="props"&&doc.arrays.services?.includes(table)&&eat("{")){
@@ -117,7 +117,7 @@ export function readToml(text,where){
 const ALLOWED={
   top:["name","main","compatibility_date","compatibility_flags","workers_dev","preview_urls","routes"],
   tables:["assets","browser","limits","observability","triggers","vars","previews.vars"],
-  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations","workflows","ratelimits"]
+  arrays:["d1_databases","r2_buckets","services","send_email","durable_objects.bindings","migrations","workflows","ratelimits","secrets_store_secrets"]
 };
 
 /** The few facts a release takes from one config. */
@@ -141,6 +141,11 @@ function workerFacts(text,where){
     if(Object.keys(l).sort().join()!=="name,namespace_id,simple"||!string(l.name)||!string(l.namespace_id))refuse("ratelimits take name, namespace_id, simple");
     const {limit,period}=l.simple;
     if(Object.keys(l.simple).sort().join()!=="limit,period"||!Number.isInteger(limit)||limit<1||![10,60].includes(period))refuse("a rate limit takes a limit of at least 1 and a period of 10 or 60 seconds");
+  }
+  // A secret of the account's Secrets Store: named here, its value never; the store is shared, so the name carries the project's prefix.
+  for(const x of arrays.secrets_store_secrets??[]){
+    if(Object.keys(x).sort().join()!=="binding,secret_name,store_id"||!SECRET_NAME.test(string(x.binding)??"")||!/^[0-9a-f]{32}$/.test(string(x.store_id)??""))refuse("secrets_store_secrets take binding, store_id, secret_name");
+    prefixed("store secret",x.secret_name);
   }
   const names=[...Object.keys(top),...Object.keys(tables),...Object.keys(arrays)];
   const routes=names.some(n=>/^routes?(\.|$)/.test(n));
