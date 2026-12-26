@@ -191,3 +191,13 @@ test("the projection carries the declared secret names, and a drift or a bad row
  for(const secrets of [undefined,[...doc.secrets,doc.secrets[0]],[{worker:"opentamin-ghost",name:"A"}],[{worker:"opentamin-web",name:"lower"}],[{worker:"opentamin-web",name:"A",value:"x"}]])
   assert.throws(()=>projectedWorkers({...doc,secrets},CONFIG.origin),/projection is not valid/,JSON.stringify(secrets));
 });
+test("a store binding that moves to another Worker or another store is refused until the projection is reviewed",()=>{
+ const run=read=>{const workers=releaseWorkers(NOW,read);return {workers,databases:releaseDatabases(NOW,workers)};};
+ assertProjected(committed(),run(readNow));
+ const block=/\n\[\[secrets_store_secrets\]\][\s\S]*?secret_name = "[^"]+"\n/.exec(readNow("workers/backup/wrangler.toml"))[0];
+ assert.throws(()=>assertProjected(committed(),run(p=>p==="wrangler.toml"?readNow(p)+block:readNow(p))),/a store binding/);
+ assert.throws(()=>assertProjected(committed(),run(p=>readNow(p).replace("578e043a","00000000"))),/a store binding/);
+ const doc=committed(),row=doc.store_secrets[0];
+ for(const store_secrets of [undefined,[row,row],[{...row,worker:"opentamin-ghost"}],[{...row,secret_name:"other-key"}],[{...row,store_id:"x"}],[{...row,value:"x"}]])
+  assert.throws(()=>projectedWorkers({...doc,store_secrets},CONFIG.origin),/projection is not valid/,JSON.stringify(store_secrets));
+});

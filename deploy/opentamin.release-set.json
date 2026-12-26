@@ -85,5 +85,13 @@
       "worker": "opentamin-web",
       "name": "WORKSPACE_OWNER_ADDRESS"
     }
+  ],
+  "store_secrets": [
+    {
+      "worker": "opentamin-backup",
+      "binding": "BACKUP_ENCRYPTION_KEY",
+      "store_id": "578e043aefc342f7916fe274697cc1f9",
+      "secret_name": "opentamin-backup-key-1"
+    }
   ]
 }

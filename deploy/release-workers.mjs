@@ -143,16 +143,17 @@ function workerFacts(text,where){
     if(Object.keys(l.simple).sort().join()!=="limit,period"||!Number.isInteger(limit)||limit<1||![10,60].includes(period))refuse("a rate limit takes a limit of at least 1 and a period of 10 or 60 seconds");
   }
   // A secret of the account's Secrets Store: named here, its value never; the store is shared, so the name carries the project's prefix.
-  for(const x of arrays.secrets_store_secrets??[]){
+  const store_secrets=(arrays.secrets_store_secrets??[]).map(x=>{
     if(Object.keys(x).sort().join()!=="binding,secret_name,store_id"||!SECRET_NAME.test(string(x.binding)??"")||!/^[0-9a-f]{32}$/.test(string(x.store_id)??""))refuse("secrets_store_secrets take binding, store_id, secret_name");
     prefixed("store secret",x.secret_name);
-  }
+    return {binding:x.binding,store_id:x.store_id,secret_name:x.secret_name};
+  });
   const names=[...Object.keys(top),...Object.keys(tables),...Object.keys(arrays)];
   const routes=names.some(n=>/^routes?(\.|$)/.test(n));
   const crons=tables.triggers?.crons??null;
   if(crons!==null&&!(Array.isArray(crons)&&crons.every(c=>typeof c==="string")))refuse("crons");
   const durable=names.some(n=>/^durable_objects(\.|$)/.test(n))||(arrays.migrations??[]).some(m=>m.new_classes||m.new_sqlite_classes);
-  return {name:string(top.name),workersDev:top.workers_dev,databases,buckets,services,routes,crons,durable};
+  return {name:string(top.name),workersDev:top.workers_dev,databases,buckets,services,routes,crons,durable,store_secrets};
 }
 
 export const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -199,7 +200,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,workersDev,databases,buckets,services,routes,crons,durable}=workerFacts(readConfig(e.wrangler),e.wrangler);
+    const {name,workersDev,databases,buckets,services,routes,crons,durable,store_secrets}=workerFacts(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
@@ -220,7 +221,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     if(workersDev!==workers_dev)deny("workers_dev in "+e.wrangler+" is not release.json's "+workers_dev);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
-    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,services,routes,crons,durable,first_deployment_possible:!site};
+    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,services,routes,crons,durable,store_secrets,first_deployment_possible:!site};
   });
   for(const w of released)for(const service of w.services)
     if(!names.has(service))deny(w.name+" binds the service "+service+", which is not released");

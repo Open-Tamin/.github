@@ -100,7 +100,7 @@ test("a database's migrations belong to the config that names them, not to a cop
   assert.equal(releaseDatabases({databases:[{name:"opentamin-monitor"}]},[w("workers/backup/wrangler.toml"),w("workers/monitor/wrangler.toml","migrations")])[0].config,"workers/monitor/wrangler.toml");
 });
 test("a placeholder database id is never written into the reviewed projection",()=>{
-  const workers=[{name:"opentamin-web",origin:"https://opentamin.com",secrets:[]},{name:"opentamin-monitor",origin:"https://opentamin-monitor.tcommerce.workers.dev",secrets:[]}];
+  const workers=[{name:"opentamin-web",origin:"https://opentamin.com",secrets:[],store_secrets:[]},{name:"opentamin-monitor",origin:"https://opentamin-monitor.tcommerce.workers.dev",secrets:[],store_secrets:[]}];
   assert.throws(()=>projectedWorkers(projection(workers,"a".repeat(40),databases(ZERO)),"https://opentamin.com"),/not valid/);
 });
 
