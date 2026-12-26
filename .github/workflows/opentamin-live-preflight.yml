@@ -1,16 +1,9 @@
 name: OpenTamin live T0 estate audit
+# It asks the live site, so it runs on a clock, or when someone starts it, never because this repository's code changed: a merge
+# during a release found the Workers half moved and was red for nothing (2026-12-20, 12-22, 12-26 twice).
 on:
-  push:
-    branches: [main]
-    paths:
-      - deploy/live-preflight.mjs
-      - deploy/opentamin.json
-      - deploy/inventory.mjs
-      - deploy/opentamin.mjs
-      - deploy/release-workers.mjs
-      - deploy/release-set.mjs
-      - deploy/opentamin.release-set.json
-      - .github/workflows/opentamin-live-preflight.yml
+  schedule:
+    - cron: "47 5 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +14,7 @@ jobs:
   preflight:
     if: github.repository == 'Open-Tamin/.github' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

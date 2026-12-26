@@ -93,11 +93,27 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,re
  report.estateOk=report.reasons.length===0;
  return report;
 }
+// While a release is moving the Workers one after another the site serves two revisions, and the monitor
+// may not have run on the new one yet. Those two findings alone are read again for a bounded time (14 minutes, which covers the
+// Workers; a monitor whose next hourly run is later than that is red, as an unhealthy monitor should be). When they stay, or
+// anything else is wrong, the audit is red; during the wait anything else must be read twice running, so one lost read is not a finding.
+const MOVING=new Set(["public Worker revisions are inconsistent or unavailable","production monitor is not healthy"]);
+export async function settledAudit(inspect,{tries=15,waitMs=60_000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ for(let n=1,other=true;;n++){
+  const report=await inspect();
+  report.readings=n;
+  const moving=report.publicReasons?.every(r=>MOVING.has(r));
+  if(n>=tries||!report.publicReasons?.length||(!moving&&other))return report;
+  other=!moving;
+  await sleep(waitMs);
+ }
+}
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  let report;
  try{
   const at=process.argv.indexOf("--release");
-  report=await inspectEstate({release:at<0?undefined:capsuleRelease(process.argv[at+1])});
+  const release=at<0?undefined:capsuleRelease(process.argv[at+1]);
+  report=await settledAudit(()=>inspectEstate({release}),process.argv.includes("--once")?{tries:1}:{});
  }catch{
   report={schema:"opentamin.estate-audit.v4",stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
  }
