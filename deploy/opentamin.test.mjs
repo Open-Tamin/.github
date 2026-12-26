@@ -6,12 +6,12 @@ import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {RELEASE,readFixture} from "./release-fixture.mjs";
 const workers=releaseWorkers(RELEASE,readFixture),release={workers,databases:releaseDatabases(RELEASE,workers)};
 const names=workers.map(w=>w.name);
-const sha="a".repeat(40);
+const sha="a".repeat(40),KISH=CONFIG.protectedSurfaces.find(s=>s.id==="kish").anonymous;
 function mocked(url){
  const path=new URL(url).pathname;
  if(path==="/api/build")return new Response(JSON.stringify({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}}}),{status:200,headers:{"content-type":"application/json"}});
  if(path==="/api/health")return new Response(JSON.stringify({ok:true,monitor:{status:"passing",last:new Date().toISOString()}}),{status:200,headers:{"content-type":"application/json"}});
- if(path==="/kish/")return new Response('<form><input name="password"></form>',{status:200,headers:{"content-type":"text/html; charset=utf-8"}});
+ if(path===KISH.path)return new Response('<form><input name="password"></form>',{status:KISH.status,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
  if(path===CONFIG.customer_acceptance.anonymous_entry.path)return new Response('<form method="post" '+CONFIG.customer_acceptance.anonymous_entry.required_marker+'></form>',{status:CONFIG.customer_acceptance.anonymous_entry.status,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/")return new Response(CONFIG.smoke.find(c=>c.id==="root").requiredLinks.map(h=>'<a href="'+h+'">entry</a>').join(""),{headers:{"content-type":"text/html"}});
@@ -28,7 +28,7 @@ test("post-production smoke binds all declared routes to exact tested SHA",async
  const doc=await smoke(sha,mocked,{workers,activatedAt:0});
  assert.equal(doc.identity.unified,true);
  assert.equal(Object.keys(doc.responses).length,CONFIG.smoke.length+2+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.length);
- assert.equal(doc.responses["kish-unauth"].status,200);
+ assert.deepEqual([doc.responses["kish-unauth"].path,doc.responses["kish-unauth"].status],["/kish/portal/",401],"the password form stands at the portal; /kish/ only leads there");
 });
 test("an unreachable declared origin fails smoke by the Worker's name",async()=>{
  const signer=workers.find(w=>w.origin&&!w.site&&w.name.endsWith("backup-signer"));
@@ -41,7 +41,7 @@ test("smoke denies an unverifiable build",async()=>{
 test("read-only inventory includes build, health and denied Kish before any write",async()=>{
  const x=await inspectLive(mocked,{workers});
  assert.equal(x.health.json.ok,true);
- assert.equal(x.protected.kish.entry.status,200);
+ assert.equal(x.protected.kish.entry.status,KISH.status);
 });
 
 test("only read-only Cloudflare list operations can establish an owner resource receipt",async()=>{
@@ -80,7 +80,7 @@ test("missing or cross-account Cloudflare inventory is a constitutional denial",
 
 
 test("estate protection independently denies exposed assets, missing form and route drift",()=>{
- const live={build:{status:200,json:{commit:sha}},health:{status:503,json:{ok:false}},protected:{kish:{entry:{status:200,contentType:"text/html",hasPasswordInput:true},assets:{"kish-js-unauth":{status:403}}}}};
+ const live={build:{status:200,json:{commit:sha}},health:{status:503,json:{ok:false}},protected:{kish:{entry:{status:KISH.status,contentType:"text/html",hasPasswordInput:true},assets:{"kish-js-unauth":{status:403}}}}};
  const inventory={ok:true,accountVerified:true,routeMatched:{kish:true}};
  assert.deepEqual(estateProblems({live,inventory}),[]);
  live.protected.kish.assets["kish-js-unauth"].status=200;

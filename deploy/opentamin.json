@@ -149,8 +149,8 @@
       "route": "opentamin.com/kish*",
       "anonymous": {
         "id": "kish-unauth",
-        "path": "/kish/",
-        "status": 200,
+        "path": "/kish/portal/",
+        "status": 401,
         "contentType": "text/html",
         "requiredInput": "password"
       },
