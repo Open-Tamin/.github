@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {smoke,awaitReleaseIdentity,CONFIG,inspectLive,estateProblems,rollbackProblems} from "./opentamin.mjs";
+import {smoke,awaitReleaseIdentity,CONFIG,inspectLive,estateProblems,rollbackProblems,sealedPageProblems} from "./opentamin.mjs";
 import {inspectCloudflare,inspectRollback} from "./inventory.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
 import {RELEASE,readFixture} from "./release-fixture.mjs";
@@ -19,7 +19,9 @@ function mocked(url){
  if(path==="/project-intake/")return new Response(CONFIG.smoke.find(c=>c.id==="tagged-project-intake").requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":"text/html"}});
  const contract=CONFIG.smoke.find(c=>new URL(c.path,CONFIG.origin).pathname===path);
  if(contract?.requiredIds)return new Response(contract.requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":contract.contentType}});
+ if(contract?.requiredText)return new Response(contract.requiredText.join(""),{headers:{"content-type":contract.contentType}});
  if(contract?.requiredJson)return Response.json(contract.requiredJson);
+ if(path==="/sandbox/")return new Response("sample tools",{headers:{"content-type":"text/html"}});
  if(path.startsWith("/fonts/"))return new Response("font",{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
 }
@@ -157,12 +159,38 @@ test("smoke fails for bad manifest MIME and missing mobile wizard",async()=>{
  for(const path of ["/site.webmanifest","/project-intake/"])await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("bad",{headers:{"content-type":"text/plain"}}):mocked(url),{workers,activatedAt:0}),/MIME mismatch/);
 });
 
+test("the manifest names the icon by its file: a cache version after it is the same icon, another file is not",async()=>{
+ const manifest=src=>async url=>new URL(url).pathname==="/site.webmanifest"?new Response(JSON.stringify({name:"OpenTamin",display:"browser",icons:[{src}]}),{headers:{"content-type":"application/manifest+json"}}):mocked(url);
+ assert.equal((await smoke(sha,manifest("/favicon.svg?v=0ebd175b40"),{workers,activatedAt:0})).identity.unified,true);
+ for(const src of ["/other.svg?v=/favicon.svg","/favicon.svg.png",undefined])await assert.rejects(()=>smoke(sha,manifest(src),{workers,activatedAt:0}),/smoke manifest content mismatch/,String(src));
+});
 test("one release rejects missing public feature routes or stale landing links even at a matching SHA",async()=>{
  for(const path of ["/","/participate/","/portfolio/","/documentless/","/api/finance/catalogue"]){
   await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname===path?new Response("missing",{status:404}):mocked(url),{workers,activatedAt:0}),/T=0 DENIED/);
  }
  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/"?new Response("old landing",{headers:{"content-type":"text/html"}}):mocked(url),{workers,activatedAt:0}),/missing declared controls or links/);
  await assert.rejects(()=>smoke(sha,async url=>new URL(url).pathname==="/api/finance/catalogue"?Response.json({external_effects_allowed:true}):mocked(url),{workers,activatedAt:0}),/JSON boundary mismatch/);
+});
+
+test("the smoke's demands on pages are asked of the sealed site before anything is written (a landing without a demanded link was found only live, 2026-12-26)",()=>{
+ const page=c=>[...(c.requiredIds||[]).map(id=>'<i id="'+id+'">'),...(c.requiredLinks||[]).map(h=>'<a href="'+h+'">'),...(c.requiredText||[])].join("");
+ const file=c=>new URL(c.path,CONFIG.origin).pathname.slice(1)+"index.html";
+ const asked=CONFIG.smoke.filter(c=>c.requiredIds||c.requiredLinks||c.requiredText),site=Object.fromEntries(asked.map(c=>[file(c),page(c)]));
+ const read=s=>f=>s[f]??null;
+ assert.deepEqual(sealedPageProblems(read(site)),[]);
+ for(const c of asked)for(const m of [...(c.requiredIds||[]),...(c.requiredLinks||[])]){
+  const found=sealedPageProblems(read({...site,[file(c)]:site[file(c)].replace('"'+m+'"','"gone"')}));
+  assert.equal(found.length,1,c.id+" "+m);assert.ok(found[0].endsWith(":"+m),found[0]);
+ }
+ for(const c of asked)for(const t of c.requiredText||[])assert.deepEqual(sealedPageProblems(read({...site,[file(c)]:site[file(c)].replace(t,"")})),[new URL(c.path,CONFIG.origin).pathname+" lacks text:"+t]);
+ assert.ok(asked.some(c=>c.requiredText));
+ assert.deepEqual(sealedPageProblems(read({...site,"index.html":undefined})),["the sealed site has no landing"]);
+ assert.deepEqual(sealedPageProblems(read({"index.html":site["index.html"]})),[],"a page the Worker writes has no file: the live smoke asks it");
+});
+test("the landing is asked for pages, never for a JSON address: the sample tools are opened from /sandbox/ and each API is its own check",()=>{
+ const links=CONFIG.smoke.find(c=>c.id==="root").requiredLinks;
+ assert.ok(links.includes("/sandbox/"));assert.deepEqual(links.filter(h=>h.startsWith("/api/")),[]);
+ for(const p of ["/api/finance/catalogue","/api/finance/sandbox/project","/api/finance/sandbox/invoice"])assert.ok(CONFIG.smoke.some(c=>c.path===p&&c.requiredJson),p);
 });
 
 test("every link the landing must carry is opened: a server error behind a required link fails the release even when the link is present (workspace 1101, 2026-12-19)",async()=>{
