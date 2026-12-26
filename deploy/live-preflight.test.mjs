@@ -64,7 +64,7 @@ test("public CI has no private capability requirement and reports independent ex
  assert.ok(report.reasons.includes("Worker secret inventory unavailable opentamin-web"));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
  assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
- assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
+ assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
 });
 test("existing runtime binding is observed without protected secret material; no production authority",async()=>{
  const {fetcher,cloudflare}=fixture({unreadableWorker:true});
@@ -103,7 +103,7 @@ test("healthy public audit does not manufacture private estate proof or release 
  const f=fixture();
  const report=await inspectEstate({env,release,fetcher:async(url,opts)=>new URL(url).pathname==="/api/health"?json({ok:true}):f.fetcher(url,opts)});
  assert.equal(report.publicOk,true);assert.equal(report.estateOk,false);assert.equal(report.releaseAllowed,false);
- assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
+ assert.equal(report.checks.inventory.status,"not-observed");assert.ok(f.calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));
 });
 
 test("mixed public revisions are observable without exposing arbitrary response data",async()=>{

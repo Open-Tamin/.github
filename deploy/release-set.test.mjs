@@ -10,7 +10,7 @@ import {inspectEstate} from "./live-preflight.mjs";
 import {CONFIG,releaseIdentity} from "./opentamin.mjs";
 import {projection,projectedWorkers,assertProjected} from "./release-set.mjs";
 import {releaseWorkers,releaseDatabases} from "./release-workers.mjs";
-import {RELEASE,CONFIGS,readFixture} from "./release-fixture.mjs";
+import {RELEASE,CONFIGS,NOW,readFixture,readNow} from "./release-fixture.mjs";
 
 const env={GITHUB_REPOSITORY:CONFIG.owner,GITHUB_REF:"refs/heads/main"},sha="a".repeat(40);
 const signer="https://opentamin-backup-signer.tcommerce.workers.dev/api/build";
@@ -105,10 +105,10 @@ test("the handoff check fails when the projection differs from the derived set o
   assert.match(out.stderr,/release set projection differs/);
  }
 }));
-test("the committed projection is six Workers, and the handoff checks it against the exact source",()=>{
+test("the committed projection is seven Workers, and the handoff checks it against the exact source",()=>{
  const doc=JSON.parse(readFileSync(new URL("./opentamin.release-set.json",import.meta.url),"utf8"));
  assert.equal(doc.schema,"opentamin.release-set.v1");
- assert.equal(doc.workers.length,6);
+ assert.equal(doc.workers.length,7);
  const yaml=readFileSync(new URL("../.github/workflows/release-handoff.yml",import.meta.url),"utf8");
  assert.match(yaml,/node "\$RUNNER_TEMP\/controller\/deploy\/release-set\.mjs" --release "\$GITHUB_WORKSPACE"\n/);
  assert.doesNotMatch(yaml,/release-set\.mjs.*--write/);
@@ -122,11 +122,11 @@ test("the controller keeps no hand-written wrangler or Worker list",()=>{
 const committed=()=>JSON.parse(readFileSync(new URL("./opentamin.release-set.json",import.meta.url),"utf8"));
 test("the committed rows are the derivation of the platform-shaped release fixture",()=>{
  const doc=committed();
- assert.deepEqual(doc,projection(releaseWorkers(RELEASE,readFixture),doc.source_sha,releaseDatabases(RELEASE,releaseWorkers(RELEASE,readFixture))));
+ assert.deepEqual(doc,projection(releaseWorkers(NOW,readNow),doc.source_sha,releaseDatabases(NOW,releaseWorkers(NOW,readNow))));
 });
 test("each edit of the projection is refused by the loader or the audit",async()=>{
  const load=doc=>projectedWorkers(doc,CONFIG.origin);
- assert.equal(load(committed()).length,6);
+ assert.equal(load(committed()).length,7);
  const row=(d,name)=>d.workers.find(w=>w.name==="opentamin-"+name);
  const edits={
   "role of another":d=>row(d,"mail-sender").role="messages",
@@ -154,7 +154,7 @@ test("each edit of the projection is refused by the loader or the audit",async()
  // A removed Worker behind the site still shows in the site's build response, which the audit then refuses.
  const doc=committed();doc.workers=doc.workers.filter(w=>w.name!=="opentamin-mail-sender");
  const ok={status:200,json:{commit:sha,services}},own=Object.fromEntries(load(doc).filter(w=>!w.site&&!w.behind).map(w=>[w.name,{status:200,json:{commit:sha}}]));
- assert.equal(releaseIdentity(ok,own,load(committed()).filter(w=>w.name!=="opentamin-backup-signer")).unified,true);
+ assert.equal(releaseIdentity(ok,own,load(committed()).filter(w=>!w.name.startsWith("opentamin-backup"))).unified,true);
  assert.equal(releaseIdentity(ok,own,load(doc)).unified,false);
 });
 test("--write refuses, and leaves untouched, a file the loader would refuse",()=>{
@@ -175,7 +175,7 @@ test("the controller tests run when the handoff workflow changes",()=>{
  assert.match(readFileSync(new URL("../.github/workflows/opentamin-controller-test.yml",import.meta.url),"utf8"),/\n      - \.github\/workflows\/release-handoff\.yml\n/);
 });
 test("a runner refuses a source whose databases or Workers differ from the reviewed projection",()=>{
- const workers=releaseWorkers(RELEASE,readFixture),databases=releaseDatabases(RELEASE,workers);
+ const workers=releaseWorkers(NOW,readNow),databases=releaseDatabases(NOW,workers);
  assertProjected(committed(),{workers,databases});
  const moved=databases.map((d,i)=>i?d:{...d,id:"0".repeat(8)+d.id.slice(8)});
  assert.throws(()=>assertProjected(committed(),{workers,databases:moved}),/differs from the reviewed projection/);
@@ -190,4 +190,14 @@ test("the projection carries the declared secret names, and a drift or a bad row
  assert.throws(()=>assertProjected({...doc,secrets:doc.secrets.slice(1)},{workers,databases}),/differs from the reviewed projection/);
  for(const secrets of [undefined,[...doc.secrets,doc.secrets[0]],[{worker:"opentamin-ghost",name:"A"}],[{worker:"opentamin-web",name:"lower"}],[{worker:"opentamin-web",name:"A",value:"x"}]])
   assert.throws(()=>projectedWorkers({...doc,secrets},CONFIG.origin),/projection is not valid/,JSON.stringify(secrets));
+});
+test("a store binding that moves to another Worker or another store is refused until the projection is reviewed",()=>{
+ const run=read=>{const workers=releaseWorkers(NOW,read);return {workers,databases:releaseDatabases(NOW,workers)};};
+ assertProjected(committed(),run(readNow));
+ const block=/\n\[\[secrets_store_secrets\]\][\s\S]*?secret_name = "[^"]+"\n/.exec(readNow("workers/backup/wrangler.toml"))[0];
+ assert.throws(()=>assertProjected(committed(),run(p=>p==="wrangler.toml"?readNow(p)+block:readNow(p))),/a store binding/);
+ assert.throws(()=>assertProjected(committed(),run(p=>readNow(p).replace("578e043a","00000000"))),/a store binding/);
+ const doc=committed(),row=doc.store_secrets[0];
+ for(const store_secrets of [undefined,[row,row],[{...row,worker:"opentamin-ghost"}],[{...row,secret_name:"other-key"}],[{...row,store_id:"x"}],[{...row,value:"x"}]])
+  assert.throws(()=>projectedWorkers({...doc,store_secrets},CONFIG.origin),/projection is not valid/,JSON.stringify(store_secrets));
 });
