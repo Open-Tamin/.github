@@ -21,7 +21,7 @@ function mocked(url){
  if(contract?.requiredIds)return new Response(contract.requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":contract.contentType}});
  if(contract?.requiredText)return new Response(contract.requiredText.join(""),{headers:{"content-type":contract.contentType}});
  if(contract?.requiredJson)return Response.json(contract.requiredJson);
- if(path.startsWith("/fonts/"))return new Response("font",{status:200,headers:{"content-type":"font/ttf"}});
+ if(path.startsWith("/fonts/"))return new Response(new Uint8Array([0,1,0,0,0,15]),{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
 }
 test("post-production smoke binds all declared routes to exact tested SHA",async()=>{
@@ -215,4 +215,14 @@ test("must-fail first: health is judged only by a monitor run of the candidate (
  now=at;await assert.rejects(()=>smoke(sha,health(()=>({ok:true,monitor:{status:"passing",last:"2026-12-20T15:17:21Z"}})),{workers,activatedAt:at,clock,sleep}),/no monitor run of the candidate within/);
  // a smoke that does not say when the candidate was activated cannot judge health
  await assert.rejects(()=>smoke(sha,mocked,{workers}),/activatedAt/);
+});
+test("smoke opens each font: another type, or a page answered under the font's address, fails the release",async()=>{
+ const fonts=CONFIG.smoke.filter(c=>c.path.startsWith("/fonts/"));
+ assert.equal(fonts.length,2);
+ const as=(path,body,type)=>async url=>new URL(url).pathname===path?new Response(body,{headers:{"content-type":type}}):mocked(url);
+ for(const {path} of fonts){
+  await assert.rejects(()=>smoke(sha,as(path,"<html></html>","text/html"),{workers,activatedAt:0}),/MIME mismatch/,path);
+  await assert.rejects(()=>smoke(sha,as(path,"<html></html>","font/ttf"),{workers,activatedAt:0}),/is not the file it is named after/,path);
+  await assert.rejects(()=>smoke(sha,as(path,"","font/ttf"),{workers,activatedAt:0}),/is not the file it is named after/,path);
+ }
 });

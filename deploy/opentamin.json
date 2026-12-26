@@ -130,12 +130,16 @@
     {
       "id": "vazirmatn-regular",
       "path": "/fonts/Vazirmatn-Regular.ttf",
-      "status": 200
+      "status": 200,
+      "contentType": "font/ttf",
+      "startsWithHex": "00010000"
     },
     {
       "id": "vazirmatn-bold",
       "path": "/fonts/Vazirmatn-Bold.ttf",
-      "status": 200
+      "status": 200,
+      "contentType": "font/ttf",
+      "startsWithHex": "00010000"
     }
   ],
   "protectedSurfaces": [

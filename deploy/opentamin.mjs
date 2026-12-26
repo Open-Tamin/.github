@@ -10,10 +10,10 @@ const HEX40=/^[a-f0-9]{40}$/;
 const deny=(message)=>{ throw Error("T=0 DENIED: "+message); };
 async function readUrl(url,fetcher) {
   const res=await fetcher(url,{method:"GET",redirect:"error",headers:{"cache-control":"no-cache"},signal:AbortSignal.timeout(12000)});
-  const body=await res.text();
+  const bytes=Buffer.from(await res.arrayBuffer()),body=bytes.toString("utf8");
   let json=null;
   try { json=JSON.parse(body); } catch {}
-  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:missingMarkers(new URL(url).pathname,body)};
+  return {status:res.status,json,contentType:res.headers.get("content-type"),length:body.length,head:bytes.subarray(0,16).toString("hex"),hasPasswordInput:body.includes('name="password"'),customerEntryMarker:CONFIG.customer_acceptance.anonymous_entry.path===new URL(url).pathname&&body.includes(CONFIG.customer_acceptance.anonymous_entry.required_marker),missingMarkers:missingMarkers(new URL(url).pathname,body)};
 }
 const missingMarkers=(pathname,body)=>CONFIG.smoke.filter(c=>new URL(c.path,CONFIG.origin).pathname===pathname).flatMap(c=>[...(c.requiredIds||[]).filter(id=>!body.includes('id="'+id+'"')).map(id=>"id:"+id),...(c.requiredLinks||[]).filter(href=>!body.includes('href="'+href+'"')).map(href=>"href:"+href),...(c.requiredText||[]).filter(text=>!body.includes(text)).map(text=>"text:"+text)]);
 /** The smoke's demands on pages, asked of the sealed site before anything is written: `read(file)` is a file of the capsule's site/, null
@@ -180,6 +180,7 @@ export async function smoke(sourceCommit,fetcher=fetch,{workers,priorCommits,clo
     responses[c.id]={path:c.path,status:r.status,contentType:r.contentType};
     if(r.status!==c.status)deny("smoke "+c.id+" expected "+c.status+" got "+r.status);
     if(c.contentType&&!String(r.contentType||"").includes(c.contentType))deny("smoke "+c.id+" MIME mismatch");
+    if(c.startsWithHex&&!r.head.startsWith(c.startsWithHex))deny("smoke "+c.id+" is not the file it is named after: it starts "+(r.head.slice(0,c.startsWithHex.length)||"empty"));
     if(r.missingMarkers.length)deny("smoke "+c.id+" missing declared controls or links: "+r.missingMarkers.join(", "));
     if(Object.entries(c.requiredJson||{}).some(([k,v])=>!r.json||!Object.hasOwn(r.json,k)||r.json[k]!==v))deny("smoke "+c.id+" JSON boundary mismatch");
     if(c.id==="manifest"&&(!r.json?.name||r.json?.display!=="browser"||!r.json?.icons?.some(i=>typeof i?.src==="string"&&i.src.split("?")[0]==="/favicon.svg")))deny("smoke manifest content mismatch");
