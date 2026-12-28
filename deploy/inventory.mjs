@@ -1,7 +1,7 @@
 // Read-only Cloudflare inventory: no write method, token never logged, errors fail closed.
 // Binds OpenTamin's exact Worker/D1/R2/zone before any production side effect.
 import {CONFIG,validDeployment} from "./opentamin.mjs";
-import {priorDeployment} from "./release-workers.mjs";
+import {priorDeployment,releaseLabels,rollbackLabel} from "./release-workers.mjs";
 const ID=/^[a-fA-F0-9]{32}$/;
 // Authentication is held by the existing owner-side Cloudflare API client, never by CI.
 // The Worker and D1 sets are the release contract's (release-workers.mjs): without it nothing is scoped, so nothing is read.
@@ -78,6 +78,32 @@ export async function inspectCloudflare(connection,release) {
  };
 }
 
+// A native commit annotation must agree when present. Wrangler uploads
+// identify their handoff in a tag and message, not in workers/commit_sha.
+// A partial stamp, a conflicting annotation or an activation of a different
+// source cannot be reconciled. The live service identity is checked separately.
+function versionCommit(v,active){
+ const bindings=v?.resources?.bindings?.filter(b=>b.name==="BUILD_COMMIT")??[];
+ if(bindings.length!==1||bindings[0].type!=="plain_text")return null;
+ const sha=bindings[0].text,a=v?.annotations;
+ if(typeof sha!=="string"||!/^[a-f0-9]{40}$/.test(sha)||!a||!active?.id)return null;
+ const native=Object.hasOwn(a,"workers/commit_sha");
+ if(native&&a["workers/commit_sha"]!==sha)return null;
+ if(native&&!Object.hasOwn(a,"workers/tag")&&!Object.hasOwn(a,"workers/message"))return sha;
+ const message=a["workers/message"];
+ if(typeof message!=="string")return null;
+ const handoff=message.match(/ handoff ([1-9][0-9]*\/[1-9][0-9]*)$/)?.[1];
+ if(!handoff)return null;
+ const labels=releaseLabels(sha,handoff);
+ // A first deploy passes the upload message to wrangler deploy. A
+ // prepared version is activated separately with the activation message.
+ const activation=active.annotations?.["workers/message"];
+ const failed=typeof activation==="string"&&activation.match(/^rollback from ([a-f0-9]{40}) to version /)?.[1];
+ const restored=failed&&activation===rollbackLabel(failed,v.id);
+ if(a["workers/tag"]!==labels.tag||message!==labels.upload||!(activation===labels.activation||activation===labels.upload||restored))return null;
+ return sha;
+}
+
 /** Exact rollback metadata, without retrieving any secret values. Only the declared Workers. */
 export async function inspectRollback(connection,release){
  const {account,get}=reader(connection,required(release));
@@ -91,11 +117,11 @@ export async function inspectRollback(connection,release){
    const {version}=prior;
    if(!validDeployment({commit:"0".repeat(40),version}))return [name,{commit:null,version:null}];
    const v=await get(endpoint+"/versions/"+version);
-   const commit=v?.resources?.bindings?.find(b=>b.name==="BUILD_COMMIT"&&b.type==="plain_text")?.text;
-   if(v?.id!==version||v?.annotations?.["workers/commit_sha"]!==commit)return [name,{commit:null,version}];
+   const commit=versionCommit(v,d?.deployments?.[0]);
+   if(v?.id!==version||!commit)return [name,{commit:null,version}];
    const after=await get(endpoint+"/deployments");
    const active=after?.deployments?.[0]?.versions;
-   if(after?.deployments?.[0]?.id!==d?.deployments?.[0]?.id||active?.length!==1||active[0].percentage!==100||active[0].version_id!==version)return [name,{commit:null,version}];
+   if(after?.deployments?.[0]?.id!==d?.deployments?.[0]?.id||versionCommit(v,after?.deployments?.[0])!==commit||active?.length!==1||active[0].percentage!==100||active[0].version_id!==version)return [name,{commit:null,version}];
    return [name,{commit,version}];
  })));
  return {ok:release.workers.every(({name})=>workers[name].first_deployment===true||validDeployment(workers[name])),workers};
