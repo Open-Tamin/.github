@@ -291,6 +291,10 @@ export function releaseLabels(sha,handoff){
   return {tag:sha.slice(0,12),upload:"release "+sha+" handoff "+handoff,activation:"release "+sha};
 }
 
+// Bind a rollback to the immutable version it restores. Failure details
+// stay in the release evidence, never in a Worker deployment annotation.
+export const rollbackLabel=(failed,version)=>"rollback from "+failed+" to version "+version;
+
 const WORKER_ABSENT=/"code":\s*10007\b/;
 /** The version a rollback returns to. Only Cloudflare's "Worker does not exist" makes a first deployment; anything else fails. */
 export async function priorDeployment(worker,getDeployments){

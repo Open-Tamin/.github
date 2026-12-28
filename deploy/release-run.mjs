@@ -6,7 +6,7 @@ import {createHash} from "node:crypto";
 import {existsSync,readFileSync,realpathSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-import {assertDeclared,priorDeployment,releaseLabels} from "./release-workers.mjs";
+import {assertDeclared,priorDeployment,releaseLabels,rollbackLabel} from "./release-workers.mjs";
 
 const HEX40=/^[a-f0-9]{40}$/;
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
@@ -161,7 +161,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     if(changed.length){
       const unrestored=[];
       for(const w of changed){
-        try{ await activate(w,prior[w.name].version,"rollback from "+sha+": "+evidence.failure.slice(0,80),{rollback:true}); }
+        try{ await activate(w,prior[w.name].version,rollbackLabel(sha,prior[w.name].version),{rollback:true}); }
         catch(err){ unrestored.push({worker:w.name,version:prior[w.name].version,error:String(err.message||err)}); }
       }
       evidence.outcome=unrestored.length?"rollback-failed":"rolled-back";

@@ -1,7 +1,7 @@
 // Read-only Cloudflare inventory: no write method, token never logged, errors fail closed.
 // Binds OpenTamin's exact Worker/D1/R2/zone before any production side effect.
 import {CONFIG,validDeployment} from "./opentamin.mjs";
-import {priorDeployment,releaseLabels} from "./release-workers.mjs";
+import {priorDeployment,releaseLabels,rollbackLabel} from "./release-workers.mjs";
 const ID=/^[a-fA-F0-9]{32}$/;
 // Authentication is held by the existing owner-side Cloudflare API client, never by CI.
 // The Worker and D1 sets are the release contract's (release-workers.mjs): without it nothing is scoped, so nothing is read.
@@ -98,7 +98,9 @@ function versionCommit(v,active){
  // A first deploy passes the upload message to wrangler deploy. A
  // prepared version is activated separately with the activation message.
  const activation=active.annotations?.["workers/message"];
- if(a["workers/tag"]!==labels.tag||message!==labels.upload||!(activation===labels.activation||activation===labels.upload))return null;
+ const failed=typeof activation==="string"&&activation.match(/^rollback from ([a-f0-9]{40}) to version /)?.[1];
+ const restored=failed&&activation===rollbackLabel(failed,v.id);
+ if(a["workers/tag"]!==labels.tag||message!==labels.upload||!(activation===labels.activation||activation===labels.upload||restored))return null;
  return sha;
 }
 

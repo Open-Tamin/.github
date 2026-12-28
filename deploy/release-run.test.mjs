@@ -1,3 +1,4 @@
+import {inspectRollback} from "./inventory.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {priorInventory,rollout,checkSecrets,secretNames} from "./release-run.mjs";
@@ -66,7 +67,7 @@ test("a first deployment failing in the activation pass rolls back what changed 
 const declaredNames=w=>[...w.secrets??[]];
 // What `wrangler secret list --format json` prints.
 const printed=names=>JSON.stringify(names.map(name=>({name,type:"secret_text"})),null,2);
-async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke,held=declaredNames,listing}={}){
+async function run({candidate=sha,failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,onCall,signal,smoke,held=declaredNames,listing}={}){
  const tree=services();
  for(const w of set)if(w.behind&&first.includes(w.name))delete tree[w.behind.role];
  const e=estate({absent:first,tree});
@@ -80,13 +81,13 @@ async function run({failOn,smokeFails,rollbackFails,first=[SIGNER],set=workers,o
   const verb=args[0]==="versions"?"versions "+args[1]:args[0]==="d1"?"migrate "+args[3]:args[0];
   const name=args[0]==="d1"?"":args.join(" ").match(/(?:bundles\/|-c )([^ ]+)/)[1];
   const call=(verb+" "+name).trim();
-  calls.push(call);trace.push(call);onCall?.(call);
+  calls.push(call);trace.push(call);onCall?.(call,args);
   if(failOn&&call.startsWith(failOn))throw Error("boom "+call);
   if(rollbackFails&&call===rollbackFails&&args.includes(version+"@100%"))throw Error("cannot restore");
   return "Current Version ID: "+version.replace(/1/g,"2")+"\n";
  };
  const bundles=Object.fromEntries(names.map(n=>[n,"bundles/"+n]));
- const outcome=await rollout({workers:set,databases,resources:{buckets:[],scratch:null},prior,bundles,sha,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
+ const outcome=await rollout({workers:set,databases,resources:{buckets:[],scratch:null},prior,bundles,sha:candidate,handoff:"1/1",wr,evidence,step:()=>{},save:()=>saved.push(structuredClone(evidence)),
   signal,smoke:smoke??(async()=>{if(smokeFails)throw Error("smoke");return {identity:{}};})});
  return {outcome,calls,trace,evidence,saved};
 }
@@ -263,4 +264,31 @@ test("a trigger that cannot be applied rolls every activated Worker back and nam
  assert.match(r.evidence.failure,/boom triggers/);
  assert.ok(r.evidence.triggers.includes("opentamin-web"),"attempted counts as changed");
  assert.equal(r.calls.filter(c=>c.startsWith("versions deploy")).length,2*(names.length-1),"activated and restored");
+});
+
+test("after a failed smoke the inventory recognises precisely the reactivated release version",async()=>{
+ const issued=new Map(),restored=new Map();
+ const first=await run({candidate:old,first:[],onCall:(call,args)=>{
+  if(call.startsWith("versions upload "))issued.set(call.slice("versions upload ".length),{
+   "workers/tag":args[args.indexOf("--tag")+1],"workers/message":args[args.indexOf("--message")+1]});
+ }});
+ assert.equal(first.outcome,"released");
+ const second=await run({first:[],smokeFails:true,onCall:(call,args)=>{
+  if(call.startsWith("versions deploy ")&&args.includes(version+"@100%"))restored.set(args[args.indexOf("-c")+1],args[args.indexOf("--message")+1]);
+ }});
+ assert.equal(second.outcome,"rolled-back");
+ assert.equal(restored.size,workers.length);
+ const connection={account:"a".repeat(32),get:async path=>{
+  const w=workers.find(w=>path.includes("/scripts/"+w.name+"/"));
+  if(path.endsWith("/deployments"))return {success:true,result:{deployments:[{id:"restored",
+   annotations:{"workers/message":restored.get(w.config)},versions:[{version_id:version,percentage:100}]}]}};
+  assert.ok(path.endsWith("/versions/"+version));
+  return {success:true,result:{id:version,annotations:issued.get(w.name),resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:old}]}}};
+ }};
+ const result=await inspectRollback(connection,{workers,databases});
+ assert.equal(result.ok,true);
+ assert.ok(Object.values(result.workers).every(r=>r.commit===old&&r.version===version));
+ assert.ok([...restored.values()].every(message=>!message.includes("smoke")));
+ restored.set(workers[0].config,restored.get(workers[0].config).replace(version,version.replace(/1/g,"3")));
+ assert.equal((await inspectRollback(connection,{workers,databases})).ok,false);
 });
