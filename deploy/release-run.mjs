@@ -6,7 +6,7 @@ import {createHash} from "node:crypto";
 import {existsSync,readFileSync,realpathSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-import {assertDeclared,priorDeployment} from "./release-workers.mjs";
+import {assertDeclared,priorDeployment,releaseLabels} from "./release-workers.mjs";
 
 const HEX40=/^[a-f0-9]{40}$/;
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
@@ -87,7 +87,8 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
   const activate=(w,id,why,options)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why],options);
-  const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",sha.slice(0,12),"--message","release "+sha+" handoff "+handoff];
+  const labels=releaseLabels(sha,handoff);
+  const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",labels.tag,"--message",labels.upload];
   const versionId=out=>/(?:Worker|Current) Version ID:\s*([0-9a-f-]{36})/.exec(out)?.[1];
   // wrangler runs synchronously: yield before each step so that a signal is delivered, and stop there.
   const proceed=async()=>{await yieldToSignals(); if(signal?.aborted)throw Error("interrupted by "+signal.reason);};
@@ -136,7 +137,7 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
       if(!prepared[w.name])await prepare(w);
       await proceed();
       changed.push(w); evidence.activated=changed.map(x=>x.name); save(); // attempted counts as changed
-      await activate(w,prepared[w.name],"release "+sha);
+      await activate(w,prepared[w.name],labels.activation);
     }
     step("activated",{at:new Date(activatedAt).toISOString()});
     // An uploaded version carries neither routes nor crons (only a first `wrangler deploy` applies them): the declared ones are applied

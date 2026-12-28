@@ -226,3 +226,32 @@ test("smoke opens each font: another type, or a page answered under the font's a
   await assert.rejects(()=>smoke(sha,as(path,"","font/ttf"),{workers,activatedAt:0}),/is not the file it is named after/,path);
  }
 });
+
+test("inventory recognises the runner's exact version and activation messages, rejects partial or conflicting evidence",async()=>{
+ const account="a".repeat(32),version="12345678-1234-1234-1234-123456789012";
+ const prove=async edit=>{
+  const v={id:version,annotations:{"workers/tag":sha.slice(0,12),"workers/message":"release "+sha+" handoff 123456/2"},
+   resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:sha}]}};
+  const d={id:"current",annotations:{"workers/message":"release "+sha},versions:[{version_id:version,percentage:100}]};
+  edit(v,d);
+  return (await inspectRollback({account,get:async path=>{
+   if(path.endsWith("/deployments"))return {success:true,result:{deployments:[d]}};
+   assert.ok(path.endsWith("/versions/"+version));
+   return {success:true,result:v};
+  }},release)).ok;
+ };
+ assert.equal(await prove(()=>{}),true);
+ assert.equal(await prove((v,d)=>{d.annotations["workers/message"]=v.annotations["workers/message"];}),true);
+ for(const change of [
+  v=>{v.annotations["workers/tag"]="b".repeat(12);},
+  v=>{delete v.annotations["workers/message"];},
+  v=>{v.annotations["workers/commit_sha"]="b".repeat(40);},
+  v=>{v.annotations["workers/message"]+="\n";},
+  v=>{v.annotations["workers/message"]="release "+sha+" handoff 123456/0";},
+  v=>{v.annotations["workers/message"]="release "+"b".repeat(40)+" handoff 123456/2";},
+  v=>{v.resources.bindings[0].text="b".repeat(40);},
+  v=>{v.resources.bindings.push({...v.resources.bindings[0]});},
+  (v,d)=>{d.annotations["workers/message"]="release "+"b".repeat(40);},
+  (v,d)=>{delete d.id;},
+ ])assert.equal(await prove(change),false);
+});

@@ -284,6 +284,13 @@ export function capsuleRelease(dir){
   return {release,workers,databases,resources:resourcesOf(release,backup,databases,workers)};
 }
 
+// The upload and the read-only inventory use one wire format. These labels
+// identify a rollback version only. They cannot attest, admit or deploy it.
+export function releaseLabels(sha,handoff){
+  if(!/^[a-f0-9]{40}$/.test(sha)||!/^[1-9][0-9]*\/[1-9][0-9]*$/.test(handoff))deny("invalid release identity");
+  return {tag:sha.slice(0,12),upload:"release "+sha+" handoff "+handoff,activation:"release "+sha};
+}
+
 const WORKER_ABSENT=/"code":\s*10007\b/;
 /** The version a rollback returns to. Only Cloudflare's "Worker does not exist" makes a first deployment; anything else fails. */
 export async function priorDeployment(worker,getDeployments){
