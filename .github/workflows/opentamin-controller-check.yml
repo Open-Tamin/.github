@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - deploy/**
+      - .github/release-environment*.mjs
       - .github/merged-heads*.mjs
       - .github/branch-kit.sh
       - .github/workflows/branches-prune.yml
@@ -35,3 +36,6 @@ jobs:
           node-version: 22
       - run: node --check deploy/opentamin.mjs
       - run: node --test deploy/opentamin.test.mjs
+      - name: Observe the existing deployment branch policy on main
+        if: github.event_name == 'push' && github.repository == 'Open-Tamin/.github' && github.ref == 'refs/heads/main'
+        run: node .github/release-environment.mjs --observe

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - deploy/**
+      - .github/release-environment*.mjs
       - .github/merged-heads*.mjs
       - .github/branch-kit.sh
       - .github/workflows/branches-prune.yml
@@ -33,7 +34,7 @@ jobs:
         with:
           node-version: 22
       - run: bash .github/branch-kit.sh
-      - run: node --test .github/merged-heads.test.mjs
+      - run: node --test .github/merged-heads.test.mjs .github/release-environment.test.mjs
       - name: Run the remaining controller tests and check release scripts
         shell: bash
         run: |
