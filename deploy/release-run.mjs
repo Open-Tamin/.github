@@ -7,6 +7,8 @@ import {existsSync,readFileSync,realpathSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {assertDeclared,priorDeployment,releaseLabels,rollbackLabel} from "./release-workers.mjs";
+import {inspectReleaseSource} from "./source-evidence.mjs";
+import {CONFIG} from "./opentamin.mjs";
 
 const HEX40=/^[a-f0-9]{40}$/;
 const deny=message=>{ throw Error("T=0 DENIED: "+message); };
@@ -265,6 +267,37 @@ export function requireSourceEvidence(report,{sha,attempt,controller}){
   const wrong=report?.sourceEvidenceOk!==true?report?.blocker??"no result":report.sourceSha!==sha?"another source":
     report.runAttempt!==Number(attempt)?"another run attempt":controller&&report.controllerSha!==controller?"controller main moved":null;
   if(wrong)deny("source evidence is not verified: "+wrong);
+}
+
+// The protected operator supplies its own requested revision, App reader and staging-only
+// D1 query function. No caller-supplied verdict, ingress route, workflow secret or production write.
+export async function admitRequestedBuild({request,get,query,now=Date.now}={}){
+  const {sha,controller,ciRunId,handoffRunId,attempt,mergedPr}=request??{};
+  if(typeof sha!=="string"||!HEX40.test(sha)||typeof controller!=="string"||!HEX40.test(controller)||
+     !Number.isSafeInteger(attempt)||attempt<1||typeof query!=="function")deny("invalid admission request");
+  const report=await inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,now,requireActive:true});
+  requireSourceEvidence(report,{sha,attempt,controller});
+  const at=Math.floor(now()/1000),expires=Math.min(at+600,Math.floor(Date.parse(report.artifact.expiresAt)/1000));
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(expires)||expires<=at+120)deny("admission window unavailable");
+  const ref="https://github.com/"+CONFIG.source+"/pull/"+mergedPr;
+  const key=[sha,report.attestorSha,String(handoffRunId),String(attempt),ref];
+  // WORM triggers reject REPLACE and even a duplicate INSERT OR IGNORE. Serialize the
+  // decision in one statement. A retry can only read the original, unextended window.
+  const unused="NOT EXISTS (SELECT 1 FROM handoff_receipts WHERE source_sha=?1)";
+  let rows;
+  try{
+    await query(`INSERT INTO handoff_approvals(source_sha,workflow_sha,run_id,run_attempt,evidence_ref,artifact_kind,expires_at)
+      SELECT ?1,?2,?3,?4,?5,'release-build',?6 WHERE ${unused}
+      AND NOT EXISTS (SELECT 1 FROM handoff_approvals WHERE (run_id=?3 AND run_attempt=?4)
+        OR (source_sha=?1 AND artifact_kind='release-build' AND expires_at>?7))`,[...key,expires,at]);
+    rows=await query(`SELECT expires_at FROM handoff_approvals WHERE source_sha=?1 AND workflow_sha=?2
+      AND run_id=?3 AND run_attempt=?4 AND evidence_ref=?5 AND artifact_kind='release-build' AND ${unused}`,key);
+  }catch{deny("admission ledger unavailable, reconcile before retry");}
+  const deadline=rows?.[0]?.expires_at;
+  if(!Array.isArray(rows)||rows.length!==1||!Number.isSafeInteger(deadline)||
+     deadline>expires||deadline<=Math.floor(now()/1000)+120)deny("admission conflict or expired, reconcile before retry");
+  return {sourceSha:sha,controllerSha:controller,attestorSha:report.attestorSha,ciRunId,handoffRunId,
+    runAttempt:attempt,artifact:report.artifact,expiresAt:deadline,deploymentAllowed:false};
 }
 
 /** The `get` that source-evidence.mjs takes: GitHub's REST API with the owner's token, which is never stored or printed. */

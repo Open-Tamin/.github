@@ -26,13 +26,13 @@ export async function workerSecretNames(connection,release){
  }));
  return Object.fromEntries(results);
 }
-export function observedSecrets(bindings){
+export function observedSecrets(bindings,status="unavailable"){
  const projection=CONFIG.runtime_secret_observation;
  const rows=projection.bindings.map(({worker,name})=>{
   const observed=bindings?.[worker]?.status==="read";
   const live=observed?bindings[worker].value.has(name):null;
   // Presence-only observation: do not read or request production secret values.
-  return {name,worker,live,liveInventory:observed?"read":"unavailable"};
+  return {name,worker,live,liveInventory:observed?"read":status==="not-observed"?"not-observed":"unavailable"};
  });
  return {sourceSha:projection.source_sha,authority:"reviewed-source-contract-projection",rows};
 }
@@ -53,8 +53,14 @@ export function customerCommissioning(live,bindings,expectedSourceCommit){
  blockers.push("AUTHENTICATED_ACCEPTANCE_UNOBSERVED");
  return {schema:c.schema,versionPolicy:c.version_policy,source:c.source,expectedSourceCommit:sourceObserved?expectedSourceCommit:null,exactSourceMatch,anonymousEntryOk,bindingPresent,authenticatedEvidence:c.authenticated_evidence.map(id=>({id,status:"not-observed"})),blockers,customerReady:false};
 }
+// A read-only observation cannot decide the state of another execution environment.
+function emptyAudit(at){
+ return {schema:"opentamin.estate-audit.v4",at,owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",
+  publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,releaseBlockers:[],reasons:[],
+  checks:{releaseAuthority:{status:"not-observed"},drills:{status:"not-observed"}}};
+}
 export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,release,expectedSourceCommit,now=()=>new Date().toISOString()}={}){
- const report={schema:"opentamin.estate-audit.v4",at:now(),owner:CONFIG.owner,origin:CONFIG.origin,stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,releaseBlockers:[CONFIG.release_execution.reason_code,"native release authority, rollback and all drills not verified"],reasons:[],checks:{}};
+ const report=emptyAudit(now());
  if(env.GITHUB_REPOSITORY!==CONFIG.owner||env.GITHUB_REF!=="refs/heads/main"){
   report.reasons.push("owner main required");return report;
  }
@@ -69,20 +75,27 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,re
  ]);
  for(const [key,item] of Object.entries({inventory,rollback,live,bindings})){
   report.checks[key]={status:item.status};
-  if(item.status!=="read")report.reasons.push(key+" proof unavailable");
+  if(item.status==="unavailable")report.reasons.push(key+" proof unavailable");
  }
  if(inventory.status==="read")report.checks.inventory={status:"read",ok:inventory.value.ok===true,accountVerified:inventory.value.accountVerified===true,missing:inventory.value.missing,routeMatched:inventory.value.routeMatched};
- if(rollback.status==="read")report.checks.rollback={status:"read",ok:rollback.value.ok===true};
  // Detect drift independently of availability. A mixed prior deployment
  // must remain recoverable by a complete, verified release.
  report.checks.identity=live.value?.identity??{unified:false,commits:{}};
- if(!report.checks.identity.unified)report.releaseBlockers.push("WORKER_RELEASE_IDENTITY_UNVERIFIED");
+ if(live.status==="read"&&!report.checks.identity.unified)report.releaseBlockers.push("WORKER_RELEASE_IDENTITY_UNVERIFIED");
  if(live.status==="read")report.checks.live={status:"read",...liveSummary(live.value)};
  if(bindings.status==="read")report.checks.bindings={status:"read",workers:Object.fromEntries(release.workers.map(({name:w})=>[w,{status:bindings.value[w]?.status,observed:CONFIG.runtime_secret_observation.bindings.filter(b=>b.worker===w&&bindings.value[w]?.value?.has(b.name)).map(b=>b.name)}]))};
- report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}),...rollbackProblems(live.value,rollback.value,release?.workers));
- report.checks.runtimeSecrets=observedSecrets(bindings.value);
+ if(inventory.status==="read")report.reasons.push(...estateProblems({live:live.value,inventory:inventory.value}));
+ else if(live.status==="read")report.reasons.push(...publicProblems(live.value));
+ if(rollback.status==="read"){
+  const problems=rollbackProblems(live.value,rollback.value,release?.workers);
+  const canCompare=live.value?.build?.status===200&&report.checks.identity.unified;
+  report.checks.rollback={status:"read",ok:rollback.value.ok===true,reconciled:canCompare?problems.length===0:null};
+  if(canCompare&&problems.length)report.releaseBlockers.push("ROLLBACK_INVENTORY_MISMATCH");
+  report.reasons.push(...problems);
+ }
+ report.checks.runtimeSecrets=observedSecrets(bindings.value,bindings.status);
  report.checks.customerCommissioning=customerCommissioning(live.value,bindings.value,expectedSourceCommit);
- for(const row of report.checks.runtimeSecrets.rows){
+ if(bindings.status==="read")for(const row of report.checks.runtimeSecrets.rows){
   if(row.liveInventory!=="read")report.reasons.push("Worker secret inventory unavailable "+row.worker);
   else if(!row.live)report.reasons.push("required existing Worker binding absent "+row.name);
  }
@@ -90,7 +103,7 @@ export async function inspectEstate({env=process.env,fetcher=fetch,cloudflare,re
  report.publicOk=report.publicReasons.length===0;
  report.reasons=[...new Set(report.reasons)];
  if(!report.checks.identity.unified)report.reasons.push("Worker revisions are inconsistent or unavailable");
- report.estateOk=report.reasons.length===0;
+ report.estateOk=[inventory,rollback,live,bindings].every(item=>item.status==="read")&&report.reasons.length===0;
  return report;
 }
 // While a release is moving the Workers one after another the site serves two revisions, and the monitor
@@ -115,7 +128,8 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const release=at<0?undefined:capsuleRelease(process.argv[at+1]);
   report=await settledAudit(()=>inspectEstate({release}),process.argv.includes("--once")?{tries:1}:{});
  }catch{
-  report={schema:"opentamin.estate-audit.v4",stage:"read-only-audit",publicOk:false,estateOk:false,customerReady:false,releaseAllowed:false,reasons:["estate audit execution failed"],checks:{}};
+  report=emptyAudit(new Date().toISOString());
+  report.reasons.push("estate audit execution failed");
  }
  mkdirSync("evidence",{recursive:true});
  writeFileSync("evidence/live-preflight.json",JSON.stringify(report,null,2)+"\n");
