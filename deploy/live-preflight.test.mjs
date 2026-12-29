@@ -48,11 +48,49 @@ test("audit never asserts release authority even with a complete estate; no cros
  assert.equal(report.publicOk,false);
  assert.ok(report.publicReasons.includes("production monitor is not healthy"));
  assert.equal(report.releaseAllowed,false);
- assert.ok(report.releaseBlockers.includes("NATIVE_RELEASE_AUTHORITY_UNVERIFIED"));
+ assert.deepEqual(report.releaseBlockers,[]);
+ assert.deepEqual(report.checks.rollback,{status:"read",ok:true,reconciled:true});
  assert.equal(CONFIG.release_execution.automatic_mutation,false);
  assert.equal(report.checks.runtimeSecrets.authority,"reviewed-source-contract-projection");
  assert.ok(calls.every(c=>c.method==="GET"));
  for(const value of [secret,account,"UNRELATED_SECRET_NAME"])assert.equal(JSON.stringify(report).includes(value),false);
+});
+test("the audit reports the observed scope without setting any global release state",async()=>{
+ const f=fixture({customerEntryReady:true,sessionBinding:true});
+ const fetcher=(url,opts)=>new URL(url).pathname==="/api/health"?json({ok:true}):f.fetcher(url,opts);
+ for(const cloudflare of [undefined,f.cloudflare]){
+  const report=await inspectEstate({env,fetcher,cloudflare,release,expectedSourceCommit:old});
+  assert.equal(report.publicOk,true);
+  assert.equal(report.estateOk,!!cloudflare);
+  assert.deepEqual(report.releaseBlockers,[]);
+  assert.equal(report.releaseAllowed,false);
+  assert.equal(report.customerReady,false);
+  assert.equal(report.checks.rollback.status,cloudflare?"read":"not-observed");
+  assert.equal(report.checks.releaseAuthority.status,"not-observed");
+  assert.equal(report.checks.drills.status,"not-observed");
+  assert.doesNotMatch(JSON.stringify(report),/NATIVE_RELEASE_AUTHORITY_UNVERIFIED|all drills not verified/);
+ }
+ for(const k of ["state","reason_code","required_next"])assert.equal(Object.hasOwn(CONFIG.release_execution,k),false,k);
+});
+test("unavailable rollback observation is distinct from a conflicting deployment",async()=>{
+ const f=fixture(),get=f.cloudflare.get;
+ for(const missing of [true,false]){
+  const cloudflare={...f.cloudflare,get:async path=>{
+   if(path.endsWith("/versions/"+version)){
+    if(missing)throw Error(secret);
+    const r=await get(path);
+    r.result.annotations["workers/commit_sha"]=r.result.resources.bindings[0].text="f".repeat(40);
+    return r;
+   }
+   return get(path);
+  }};
+  const report=await inspectEstate({env,fetcher:f.fetcher,cloudflare,release});
+  assert.equal(report.estateOk,false);
+  assert.equal(report.releaseAllowed,false);
+  assert.equal(report.checks.rollback.status,missing?"unavailable":"read");
+  assert.deepEqual(report.releaseBlockers,missing?[]:["ROLLBACK_INVENTORY_MISMATCH"]);
+  assert.ok(!JSON.stringify(report).includes(secret));
+ }
 });
 test("public CI has no private capability requirement and reports independent exposure",async()=>{
  const {calls,fetcher}=fixture({exposed:true,healthUnavailable:true});
@@ -62,7 +100,10 @@ test("public CI has no private capability requirement and reports independent ex
  assert.equal(report.checks.inventory.status,"not-observed");
  assert.equal(report.publicOk,false);
  assert.ok(report.publicReasons.includes("production monitor is not healthy"));
- assert.ok(report.reasons.includes("Worker secret inventory unavailable opentamin-web"));
+ assert.equal(report.checks.bindings.status,"not-observed");
+ assert.equal(report.checks.runtimeSecrets.rows[0].live,null);
+ assert.equal(report.checks.runtimeSecrets.rows[0].liveInventory,"not-observed");
+ assert.ok(!report.reasons.some(r=>/rollback|secret inventory|zone resources/.test(r)));
  assert.ok(report.reasons.includes("protected surface kish asset kish-js-unauth not denied as declared"));
  assert.ok(report.reasons.includes("existing monitor health is not readable; unknown scope cannot be adopted"));
  assert.ok(calls.every(c=>(new URL(c.url).origin===CONFIG.origin||/^https:\/\/opentamin-(monitor|backup|backup-signer)\.tcommerce\.workers\.dev\/api\/build$/.test(c.url))));

@@ -17,7 +17,7 @@ const jobsOk=(rows,names)=>Array.isArray(rows)&&names.every(name=>{
 function exactRun(run,runId,commit,workflow,event){
  return run?.id===runId&&run.head_sha===commit&&run.head_branch==="main"&&run.event===event&&run.path===workflow&&run.repository?.full_name===repo&&run.head_repository?.full_name===repo&&id(run.run_attempt);
 }
-export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,now=()=>Date.now()}={}){
+export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,now=()=>Date.now(),requireActive=false}={}){
  const report={schema:C.schema,source:repo,sourceSha:null,attestorSha:null,controllerSha:null,workflowBlobSha:null,controllerTreeSha:null,ciRunId:null,handoffRunId:null,runAttempt:null,artifact:null,checks:[],sourceEvidenceOk:false,admissionAllowed:false,deploymentAllowed:false};
  try{
   ok("INPUT_INVALID",typeof get==="function"&&id(ciRunId)&&id(handoffRunId)&&id(mergedPr));
@@ -60,8 +60,23 @@ export async function inspectReleaseSource({get,ciRunId,handoffRunId,mergedPr,no
   const a=items[0],w=a.workflow_run,at=now(),expiry=Date.parse(a.expires_at);
   ok("ARTIFACT_UNVERIFIED",id(a.id)&&a.expired===false&&typeof a.digest==="string"&&digest.test(a.digest)&&Number.isSafeInteger(at)&&Number.isSafeInteger(expiry)&&expiry>at&&w?.id===handoffRunId&&w.head_sha===commit&&w.head_branch==="main"&&w.repository_id===handoff.repository.id&&w.head_repository_id===handoff.repository.id);
   report.artifact={id:a.id,archiveDigest:a.digest,expiresAt:a.expires_at};report.checks.push("private-archive");
+  if(requireActive){
+   // Historical evidence remains readable after completion. New admission only covers the
+   // current attempt while its attestor is waiting for this exact release build.
+   const active=hj.jobs.filter(j=>j.name==="handoff / attest");
+   const start=Date.parse(handoff.run_started_at),created=Date.parse(a.created_at);
+   ok("HANDOFF_UNVERIFIED",handoff.status==="in_progress"&&handoff.conclusion===null&&
+    active.length===1&&active[0].status==="in_progress"&&active[0].conclusion===null&&
+    start<=created&&created<=at);
+   const page=await get(path+"/actions/workflows/"+C.test_workflow.split("/").at(-1)+"/runs?event=push&branch=main&head_sha="+commit+"&per_page=100");
+   const runs=page?.workflow_runs;
+   ok("CI_UNVERIFIED",Array.isArray(runs)&&page.total_count===runs.length&&runs.length>0&&
+    runs.every(r=>id(r.id)&&r.id<=ciRunId)&&runs.filter(r=>r.id===ciRunId).length===1&&
+    runs.some(r=>exactRun(r,ciRunId,commit,C.test_workflow,"push")&&r.run_attempt===ci.run_attempt&&r.status==="completed"&&r.conclusion==="success"));
+  }
   const [again,runAgain,controllerAgain]=await Promise.all([get(path+"/branches/main"),get(path+"/actions/runs/"+handoffRunId),get(controllerPath+"/branches/main")]);
   ok("SOURCE_MOVED",again?.commit?.sha===commit&&exactRun(runAgain,handoffRunId,commit,C.handoff_workflow,C.handoff_event)&&runAgain.run_attempt===handoff.run_attempt&&controllerAgain?.commit?.sha===controllerSha&&runAgain.referenced_workflows?.length===1&&runAgain.referenced_workflows[0].sha===attestor&&runAgain.referenced_workflows[0].path===C.attestor_path+"@"+attestor);
+  if(requireActive)ok("HANDOFF_UNVERIFIED",runAgain.status==="in_progress"&&runAgain.conclusion===null&&runAgain.run_started_at===handoff.run_started_at);
   report.checks.push("stable-source-and-attempt");report.sourceEvidenceOk=true;
  }catch(e){
   const known=["INPUT_INVALID","MAIN_UNVERIFIED","MERGE_UNVERIFIED","CI_UNVERIFIED","HANDOFF_UNVERIFIED","ATTESTOR_UNVERIFIED","CI_JOBS_UNVERIFIED","HANDOFF_JOBS_UNVERIFIED","ARTIFACT_UNVERIFIED","SOURCE_MOVED"];

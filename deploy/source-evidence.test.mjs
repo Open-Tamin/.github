@@ -2,6 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {inspectReleaseSource} from "./source-evidence.mjs";
 import {CONFIG} from "./opentamin.mjs";
+import {admitRequestedBuild} from "./release-run.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
 const C=CONFIG.release_execution.source_evidence,repo=CONFIG.source,p="/repos/"+repo,sha="a".repeat(40),now=()=>1797500000000;
 // Observed actual run 50928977914 uses the exact reviewed workflow blob, despite controller main advancing.
 // Keep the real independent fixture separate from the configured policy so a stale pin cannot silently pass its own test.
@@ -60,4 +63,73 @@ test("recheck main and attempt after reading evidence; redact transport errors",
 test("controller workflow main must remain stable through independent evidence read",async()=>{
  const f=fixture(),get=f.get;let count=0;f.get=async k=>k===ownerPath+"/branches/main"&&++count===2?{commit:{sha:"d".repeat(40)}}:get(k);
  const r=await inspectReleaseSource(f);assert.equal(r.sourceEvidenceOk,false);assert.equal(r.blocker,"SOURCE_MOVED");assert.equal(r.admissionAllowed,false);
+});
+
+// Only the protected operator supplies the request, installed App reader and staging ledger.
+function running(change=()=>{}){
+ const f=fixture(d=>{
+  const run=d[p+"/actions/runs/2"];
+  Object.assign(run,{status:"in_progress",conclusion:null,run_started_at:new Date(now()-30_000).toISOString()});
+  const j=d[p+"/actions/runs/2/attempts/1/jobs?per_page=100"];
+  j.jobs.push({name:"handoff / attest",status:"in_progress",conclusion:null});j.total_count++;
+  Object.assign(d[p+"/actions/runs/2/artifacts?per_page=100"].artifacts[0],{
+   created_at:new Date(now()-5000).toISOString(),expires_at:new Date(now()+86400_000).toISOString()
+  });
+  d[p+"/actions/workflows/test.yml/runs?event=push&branch=main&head_sha="+sha+"&per_page=100"]={total_count:1,workflow_runs:[d[p+"/actions/runs/1"]]};
+  change(d);
+ });
+ return {request:{sha,controller:controllerMain,ciRunId:1,handoffRunId:2,attempt:1,mergedPr:3},get:f.get,now};
+}
+function ledger(t){
+ const db=new DatabaseSync(":memory:");t.after(()=>db.close());
+ for(const name of ["0001_handoff","0002_handoff_worm","0003_handoff_artifact_kind","0004_canonical_run_identity"])
+  db.exec(readFileSync(new URL("./migrations/"+name+".sql",import.meta.url),"utf8"));
+ return {db,query:async(sql,params)=>db.prepare(sql).all(...params)};
+}
+test("delegated build admission is replay-safe, bounded and never permits deployment",async t=>{
+ const {db,query}=ledger(t),f=running();
+ const first=await admitRequestedBuild({...f,query});
+ assert.equal(first.deploymentAllowed,false);
+ assert.equal(first.expiresAt,now()/1000+600);
+ assert.deepEqual(await admitRequestedBuild({...f,query,now:()=>now()+1000}),first);
+ const [row]=db.prepare("SELECT * FROM handoff_approvals").all();
+ assert.deepEqual({...row},{source_sha:sha,workflow_sha:attestor,run_id:"2",run_attempt:"1",
+  artifact_kind:"release-build",evidence_ref:"https://github.com/"+repo+"/pull/3",expires_at:first.expiresAt});
+ assert.equal(db.prepare("SELECT count(*) AS n FROM handoff_receipts").get().n,0);
+ await assert.rejects(admitRequestedBuild({...f,query,now:()=>now()+601_000}),/admission/);
+ assert.equal(db.prepare("SELECT expires_at FROM handoff_approvals").get().expires_at,first.expiresAt);
+});
+test("an owner request cannot substitute for a fresh, passing and active run",async()=>{
+ const mutations=[
+  d=>d[p+"/actions/runs/2"].status="completed",
+  d=>d[p+"/actions/runs/2/attempts/1/jobs?per_page=100"].jobs[2].status="completed",
+  d=>d[p+"/actions/runs/1"].conclusion="failure",
+  d=>d[p+"/actions/runs/2"].event="push",
+  d=>d[p+"/actions/runs/2/artifacts?per_page=100"].artifacts[0].created_at=new Date(now()-60_000).toISOString(),
+  d=>d[rootAt(controllerMain)][0].sha="d".repeat(40),
+  d=>{const page=d[p+"/actions/workflows/test.yml/runs?event=push&branch=main&head_sha="+sha+"&per_page=100"];
+   page.total_count++;page.workflow_runs.push({...page.workflow_runs[0],id:4,conclusion:"failure"});}
+ ];
+ let calls=0;const query=async()=>{calls++;return [];};
+ for(const change of mutations)await assert.rejects(admitRequestedBuild({...running(change),query}),/DENIED/);
+ for(const wrong of [{attempt:2},{controller:"4".repeat(40)},{sha:"3".repeat(40)},{controller:undefined},{handoffRunId:1}]){
+  const f=running();await assert.rejects(admitRequestedBuild({...f,query,request:{...f.request,...wrong}}),/DENIED/);
+ }
+ assert.equal(calls,0);
+});
+test("a competing admission or existing receipt cannot be overwritten or extended",async t=>{
+ const {db,query}=ledger(t),f=running();
+ db.prepare("INSERT INTO handoff_approvals VALUES(?,?,?,?,?,?,?)").run(sha,attestor,"9","1",now()/1000+300,"prior","release-build");
+ await assert.rejects(admitRequestedBuild({...f,query}),/admission/);
+ db.prepare("INSERT INTO handoff_receipts VALUES(?,?,?,?,?,?,?)").run("9","1",sha,attestor,"f".repeat(64),"prior",now()/1000);
+ await assert.rejects(admitRequestedBuild({...f,query,now:()=>now()+310_000}),/admission/);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM handoff_approvals").get().n,1);
+});
+test("a lost acknowledgement resumes the same ledger row without leaking transport errors",async t=>{
+ const {db,query}=ledger(t),f=running();
+ const lost=async(...args)=>{await query(...args);throw Error("private transport details");};
+ await assert.rejects(admitRequestedBuild({...f,query:lost}),e=>/ledger unavailable/.test(e.message)&&!e.message.includes("private transport"));
+ const resumed=await admitRequestedBuild({...f,query,now:()=>now()+90_000});
+ assert.equal(resumed.expiresAt,now()/1000+600);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM handoff_approvals").get().n,1);
 });

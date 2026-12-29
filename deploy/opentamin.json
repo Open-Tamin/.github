@@ -164,12 +164,9 @@
     }
   ],
   "release_execution": {
-    "state": "blocked",
-    "reason_code": "NATIVE_RELEASE_AUTHORITY_UNVERIFIED",
     "source_authority": "installed-github-app",
     "source": "Open-Tamin/platform",
     "previous_deployer": "Open-Tamin/.github",
-    "required_next": "verified-existing-native-release-authority-and-all-drills",
     "automatic_mutation": false,
     "native_kit_commit": "2c32fa2f63f09aec6aca8a236e0cd51a31c6d7d8",
     "staging_authority": "isolated-oidc-d1-r2",
