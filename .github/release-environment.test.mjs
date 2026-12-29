@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {inspect, reconcile} from "./release-environment.mjs";
+import {inspect, reconcile, jobRead} from "./release-environment.mjs";
 
 const path="/repos/Open-Tamin/.github/environments/production-opentamin";
 const policy=path+"/deployment-branch-policies";
@@ -108,4 +108,21 @@ test("a lost read after a change never starts a second update",async()=>{
  assert.deepEqual(a.writes.map(w=>w.method),["PUT"]);
  assert.equal((await reconcile(a.call)).mainOnly,true);
  assert.deepEqual(a.writes.map(w=>w.method),["PUT","POST"]);
+});
+test("GitHub jobs read the deployment environment with job-local Actions read access",()=>{
+ for (const id of ["controller-check","live-preflight"]){
+  const y=readFileSync(new URL("./workflows/opentamin-"+id+".yml",import.meta.url),"utf8");
+  assert.match(y,/^permissions:\n  contents: read\n  actions: read$/m);
+  assert.match(y,/env:\s+GH_TOKEN: \$\{\{ github.token \}\}\s+run: node \.github\/release-environment\.mjs --observe/);
+  assert.doesNotMatch(y,/actions: write|contents: write|secrets: inherit/);
+ }
+});
+test("Actions reader accepts only the two policy reads and denies any other operation",async()=>{
+ const a=estate({mode:exact,rows:[main]});
+ const read=(m,p)=>jobRead(m,p,a.call);
+ assert.equal((await inspect(read)).mainOnly,true);
+ for(const method of ["PUT","POST","DELETE","PATCH"])assert.throws(()=>read(method,path));
+ assert.throws(()=>read("GET",path+"/secrets"));
+ assert.throws(()=>read("GET","/repos/other/name"));
+ assert.deepEqual(a.writes,[]);
 });

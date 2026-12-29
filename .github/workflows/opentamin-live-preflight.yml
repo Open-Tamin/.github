@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: opentamin-live-t0-audit
   cancel-in-progress: false
@@ -23,6 +24,8 @@ jobs:
         with:
           node-version: 22
       - name: Record deployment branch policy independently of service health
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node .github/release-environment.mjs --observe
       - name: "Public read-only audit: never release authority"
         run: node deploy/live-preflight.mjs

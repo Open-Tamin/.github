@@ -18,6 +18,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: opentamin-controller-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -36,6 +37,8 @@ jobs:
           node-version: 22
       - run: node --check deploy/opentamin.mjs
       - run: node --test deploy/opentamin.test.mjs
-      - name: Observe the existing deployment branch policy on main
-        if: github.event_name == 'push' && github.repository == 'Open-Tamin/.github' && github.ref == 'refs/heads/main'
+      - name: Observe deployment policy on reviewed changes and main
+        if: github.repository == 'Open-Tamin/.github' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main'))
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node .github/release-environment.mjs --observe
