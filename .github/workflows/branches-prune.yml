@@ -1,0 +1,47 @@
+name: OpenTamin merged branches
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/branches-prune.yml', '.github/merged-heads.mjs', '.github/branch-kit.sh']
+permissions:
+  contents: read
+concurrency:
+  group: opentamin-merged-heads
+  cancel-in-progress: false
+jobs:
+  prune:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.repository == 'Open-Tamin/platform' || github.repository == 'Open-Tamin/.github') &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Open-Tamin/.github
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.22.2
+      - run: bash .github/branch-kit.sh
+      - run: node --test .github/merged-heads.test.mjs
+      - name: Retire unchanged merged heads with the Kit planner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/merged-heads.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: merged-heads-${{ github.run_id }}-${{ github.run_attempt }}
+          path: branches-prune.json
+          if-no-files-found: error
+          retention-days: 30
