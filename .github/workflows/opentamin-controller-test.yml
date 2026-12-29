@@ -6,14 +6,16 @@ on:
     branches: [main]
     paths:
       - deploy/**
-      - .github/workflows/opentamin-live-preflight.yml
+      - .github/controller-ci.test.mjs
+      - .github/workflows/opentamin-controller-check.yml
       - .github/workflows/opentamin-controller-test.yml
+      - .github/workflows/opentamin-live-preflight.yml
       - .github/workflows/release-handoff.yml
 permissions:
   contents: read
 concurrency:
-  group: opentamin-controller-check-${{ github.ref }}
-  cancel-in-progress: true
+  group: opentamin-controller-suite-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     name: T=0 independent estate audit contract
@@ -27,4 +29,15 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-      - run: node --test deploy/*.test.mjs && node --check deploy/opentamin.mjs && node --check deploy/release-workers.mjs && node --check deploy/release-set.mjs && node --check deploy/release-run.mjs && node --check deploy/handoff-pin.mjs && node --check deploy/controller-check.mjs && node --check deploy/live-preflight.mjs
+      - name: Run the remaining controller tests and check release scripts
+        shell: bash
+        run: |
+          # The independent smoke job owns this file on the same PR and main events.
+          GLOBIGNORE=deploy/opentamin.test.mjs
+          node --test .github/controller-ci.test.mjs deploy/*.test.mjs
+          node --check deploy/release-workers.mjs
+          node --check deploy/release-set.mjs
+          node --check deploy/release-run.mjs
+          node --check deploy/handoff-pin.mjs
+          node --check deploy/controller-check.mjs
+          node --check deploy/live-preflight.mjs

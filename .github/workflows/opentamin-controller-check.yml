@@ -6,13 +6,17 @@ on:
     branches: [main]
     paths:
       - deploy/**
+      - .github/controller-ci.test.mjs
       - .github/workflows/opentamin-controller-check.yml
+      - .github/workflows/opentamin-controller-test.yml
+      - .github/workflows/opentamin-live-preflight.yml
+      - .github/workflows/release-handoff.yml
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: opentamin-controller-test-${{ github.ref }}
-  cancel-in-progress: false
+  group: opentamin-controller-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
     name: OpenTamin read-only estate and smoke contract
