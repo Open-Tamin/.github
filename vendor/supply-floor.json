@@ -1,11 +1,11 @@
 {
   "schema": "opentamin.kit-supply-floor.v1",
-  "minimum_sha": "d9b4aa125b7b6bf9bbf671a16e37454606ce3f7c",
+  "minimum_sha": "ebb1f40ed09f0783bcc6c5dc10c0a2e85e4661a0",
   "evidence": {
-    "reviewed_sha": "af7f11b01a6de383598f61451462739cb4c09831",
-    "identical_tree_sha": "f42fbf53a645261477d43ddead14274ff048b6f1",
-    "successful_pr_run_id": 52381134690,
-    "published_head_run_id": 52384570046,
-    "reason": "Require verified restore evidence for empty sources, retesting on first material data, and durable monitor incident deduplication from Iran-Open-Finance/kit#404 for Open-Tamin/platform#47"
+    "reviewed_sha": "f9035fd007b757cd9eab77084922baa003241c71",
+    "identical_tree_sha": "7c7d3d470d1bccc6a423b02d45244502e798ee3b",
+    "successful_pr_run_id": 52636029681,
+    "published_head_run_id": 52638778537,
+    "reason": "Preserve a verified open incident across the delivery migration, retry a refused recovery and keep earlier receipts unchanged (Iran-Open-Finance/kit#413)."
   }
 }
