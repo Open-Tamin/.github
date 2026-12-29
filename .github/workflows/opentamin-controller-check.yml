@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths:
       - deploy/**
+      - .github/merged-heads*.mjs
+      - .github/branch-kit.sh
+      - .github/workflows/branches-prune.yml
       - .github/controller-ci.test.mjs
       - .github/workflows/opentamin-controller-check.yml
       - .github/workflows/opentamin-controller-test.yml
