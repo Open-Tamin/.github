@@ -63,11 +63,15 @@ function publicRead(method,path){
  return JSON.parse(exec("curl",["--disable","--fail","--silent","--max-time","20","--proto","=https",
   "--header","Accept: application/vnd.github+json","--header","Cache-Control: no-cache","https://api.github.com"+path]));
 }
-// gh uses the existing authorised administrative context. No credential argument or login flow.
-function admin(method,path,body){
+// gh uses the current context. No credential argument or login flow.
+function githubApi(method,path,body){
  const output=exec("gh",["api","--hostname","github.com","--method",method,path,...(body?["--input","-"]:[])],
   body?JSON.stringify(body):undefined);
  return method==="GET"?JSON.parse(output):null;
+}
+export function jobRead(method,path,call=githubApi){
+ requireValue(method==="GET"&&(path===resource||path===rules+"?per_page=100"),"Read only");
+ return call("GET",path);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const [option,...extra]=process.argv.slice(2);
@@ -75,7 +79,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const apply=option==="--apply";
  let report;
  try{
-  report=apply?await reconcile(admin):await inspect(publicRead);
+  if(apply)report=await reconcile(githubApi);
+  else if(process.env.GITHUB_ACTIONS==="true"){
+   try{report={...await inspect(jobRead),reader:"actions"}}
+   catch{report={...await inspect(publicRead),reader:"public"}}
+  }else report=await inspect(publicRead);
  }catch(e){
   // Do not print a transport response or make up a policy from a failed read.
   report={repository:CONFIG.owner,environment:CONFIG.environment,mainOnly:null,state:"unavailable",scope:"environment-policy"};
