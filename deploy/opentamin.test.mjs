@@ -14,12 +14,12 @@ function mocked(url){
  if(path===KISH.path)return new Response('<form><input name="password"></form>',{status:KISH.status,headers:{"content-type":"text/html; charset=utf-8"}});
  if(path==="/kish/assets/client.js")return new Response("Denied",{status:403});
  if(path===CONFIG.customer_acceptance.anonymous_entry.path)return new Response('<form method="post" '+CONFIG.customer_acceptance.anonymous_entry.required_marker+'></form>',{status:CONFIG.customer_acceptance.anonymous_entry.status,headers:{"content-type":"text/html; charset=utf-8"}});
- if(path==="/")return new Response(CONFIG.smoke.find(c=>c.id==="root").requiredLinks.map(h=>'<a href="'+h+'">entry</a>').join(""),{headers:{"content-type":"text/html"}});
+ if(path==="/")return new Response(CONFIG.smoke.find(c=>c.id==="root").requiredIds.map(id=>'<div id="'+id+'"></div>').join("")+CONFIG.smoke.find(c=>c.id==="root").requiredLinks.map(h=>'<a href="'+h+'">entry</a>').join(""),{headers:{"content-type":"text/html"}});
  if(path==="/site.webmanifest")return new Response(JSON.stringify({name:"OpenTamin",display:"browser",icons:[{src:"/favicon.svg"}]}),{headers:{"content-type":"application/manifest+json"}});
  if(path==="/project-intake/")return new Response(CONFIG.smoke.find(c=>c.id==="tagged-project-intake").requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":"text/html"}});
  const contract=CONFIG.smoke.find(c=>new URL(c.path,CONFIG.origin).pathname===path);
  if(contract?.requiredIds)return new Response(contract.requiredIds.map(id=>'<div id="'+id+'"></div>').join(""),{headers:{"content-type":contract.contentType}});
- if(contract?.requiredText)return new Response(contract.requiredText.join(""),{headers:{"content-type":contract.contentType}});
+ if(contract?.requiredText)return new Response(contract.requiredText.join(""),{status:contract.status,headers:{"content-type":contract.contentType}});
  if(contract?.requiredJson)return Response.json(contract.requiredJson);
  if(path.startsWith("/fonts/"))return new Response(new Uint8Array([0,1,0,0,0,15]),{status:200,headers:{"content-type":"font/ttf"}});
  return new Response("missing",{status:404});
@@ -254,4 +254,14 @@ test("inventory recognises the runner's exact version and activation messages, r
   (v,d)=>{d.annotations["workers/message"]="release "+"b".repeat(40);},
   (v,d)=>{delete d.id;},
  ])assert.equal(await prove(change),false);
+});
+
+test("a complete release serves today's role guide, interactive landing and a private admin sign-in",async()=>{
+ const replace=(path,reply)=>smoke(sha,async url=>new URL(url).pathname===path?reply():mocked(url),{workers,activatedAt:0});
+ for(const id of ["journey-goal","finance-studio","studio-figures","sector-packs","data-packs","widgets","desks"])
+  await assert.rejects(()=>replace("/",async()=>new Response((await mocked(CONFIG.origin+"/").text()).replace('id="'+id+'"',""),{headers:{"content-type":"text/html"}})),new RegExp("id:"+id));
+ await assert.rejects(()=>replace("/admin/",()=>new Response("internal page")),/admin-unauth/);
+ await assert.rejects(()=>replace("/admin/",()=>new Response("denied",{status:401,headers:{"content-type":"text/html"}})),/missing declared/);
+ await assert.rejects(()=>replace("/api/finance/participation",()=>Response.json({schema:"opentamin.participation-guide.v1",access_granted:true,external_effects_allowed:false})),/JSON boundary/);
+ await assert.rejects(()=>replace("/api/finance/participation/seek-finance",()=>Response.json({id:"verify"})),/JSON boundary/);
 });

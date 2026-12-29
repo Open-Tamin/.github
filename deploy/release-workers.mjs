@@ -1,6 +1,7 @@
 // The one derivation of what a release deploys: the platform's release.json `workers[]` and the wrangler config each entry names.
 // No Worker or database list is written by hand in this repository or in a release runner. Read-only: no network, no writes.
 import {existsSync,readFileSync,readdirSync,realpathSync} from "node:fs";
+import {backupPlan} from "./recovery.mjs";
 import {resourcesOf} from "./provision.mjs";
 import {join,posix} from "node:path";
 export const CONTROLLER=JSON.parse(readFileSync(new URL("./opentamin.json",import.meta.url),"utf8"));
@@ -153,7 +154,7 @@ function workerFacts(text,where){
   const crons=tables.triggers?.crons??null;
   if(crons!==null&&!(Array.isArray(crons)&&crons.every(c=>typeof c==="string")))refuse("crons");
   const durable=names.some(n=>/^durable_objects(\.|$)/.test(n))||(arrays.migrations??[]).some(m=>m.new_classes||m.new_sqlite_classes);
-  return {name:string(top.name),workersDev:top.workers_dev,databases,buckets,services,routes,crons,durable,store_secrets};
+  return {workflows:arrays.workflows??[],name:string(top.name),workersDev:top.workers_dev,databases,buckets,services,routes,crons,durable,store_secrets};
 }
 
 export const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -200,7 +201,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(typeof e.wrangler!=="string"||paths.has(e.wrangler))deny("release.json worker config missing or repeated");
     paths.add(e.wrangler);
     if(!CONFIG_PATH.test(e.wrangler))deny("worker config path "+e.wrangler);
-    const {name,workersDev,databases,buckets,services,routes,crons,durable,store_secrets}=workerFacts(readConfig(e.wrangler),e.wrangler);
+    const {name,workersDev,databases,buckets,services,routes,crons,durable,store_secrets,workflows}=workerFacts(readConfig(e.wrangler),e.wrangler);
     if(!/^[a-z0-9][a-z0-9-]*$/.test(name||"")||names.has(name))deny("Worker name missing or repeated in "+e.wrangler);
     names.add(name);
     if(!name.startsWith(PROJECT+"-"))deny("Worker "+name+" does not carry the prefix "+PROJECT+"-");
@@ -221,7 +222,7 @@ export function releaseWorkers(releaseDoc,readConfig){
     if(!site&&!behind&&releaseDoc.workers_dev!==SUBDOMAIN)deny("release.json names another workers.dev subdomain than "+SUBDOMAIN);
     if(workersDev!==workers_dev)deny("workers_dev in "+e.wrangler+" is not release.json's "+workers_dev);
     const origin=site?new URL(e.build).origin:behind?null:"https://"+name+"."+releaseDoc.workers_dev+".workers.dev";
-    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,services,routes,crons,durable,store_secrets,first_deployment_possible:!site};
+    return {name,config:e.wrangler,workers_dev,behind,site,origin,databases,services,routes,crons,durable,store_secrets,workflows,first_deployment_possible:!site};
   });
   for(const w of released)for(const service of w.services)
     if(!names.has(service))deny(w.name+" binds the service "+service+", which is not released");
@@ -281,7 +282,7 @@ export function capsuleRelease(dir){
   const workers=releaseWorkers(release,path=>readFileSync(inside(dir,path),"utf8"));
   const databases=releaseDatabases(release,workers);
   const backup=existsSync(join(dir,"backup.config.json"))?JSON.parse(readFileSync(inside(dir,"backup.config.json"),"utf8")):null;
-  return {release,workers,databases,resources:resourcesOf(release,backup,databases,workers)};
+  return {release,workers,databases,resources:{...resourcesOf(release,backup,databases,workers),recovery:backupPlan(backup,workers)}};
 }
 
 // The upload and the read-only inventory use one wire format. These labels

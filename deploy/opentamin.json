@@ -14,6 +14,15 @@
       "path": "/",
       "status": 200,
       "contentType": "text/html",
+      "requiredIds": [
+        "journey-goal",
+        "finance-studio",
+        "studio-figures",
+        "sector-packs",
+        "data-packs",
+        "widgets",
+        "desks"
+      ],
       "requiredLinks": [
         "/participate/",
         "/project-intake/",
@@ -84,6 +93,31 @@
         "invoice-file",
         "parse-invoices"
       ]
+    },
+    {
+      "id": "admin-unauth",
+      "path": "/admin/",
+      "status": 401,
+      "contentType": "text/html",
+      "requiredText": ["action=\"/workspace/sign-in/link\""]
+    },
+    {
+      "id": "participation-guide",
+      "path": "/api/finance/participation",
+      "status": 200,
+      "contentType": "application/json",
+      "requiredJson": {
+        "schema": "opentamin.participation-guide.v1",
+        "access_granted": false,
+        "external_effects_allowed": false
+      }
+    },
+    {
+      "id": "participation-journey",
+      "path": "/api/finance/participation/seek-finance",
+      "status": 200,
+      "contentType": "application/json",
+      "requiredJson": {"id": "seek-finance"}
     },
     {
       "id": "finance-catalogue",
