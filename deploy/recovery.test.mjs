@@ -112,3 +112,94 @@ test("the runner verifies recovery after activation and before the deciding moni
   }
  }
 });
+
+const old="d".repeat(40),oldVersion="11111111-1111-1111-1111-111111111111";
+const newVersion="22222222-2222-2222-2222-222222222222";
+const activatedWorker={version:newVersion,commit:sha};
+async function interruptedRollout(){
+ const f=fixture(),workers=releaseWorkers(RELEASE,readFixture),databases=releaseDatabases(RELEASE,workers);
+ const byName=x=>Object.fromEntries(workers.map(w=>[w.name,x]));
+ const prior=byName({version:oldVersion,commit:old}),changes=[],saved=[];
+ let status,posts=0,drift="",smokes=0;
+ const zone="b".repeat(32),account=f.args.connection.account,root="/accounts/"+account;
+ const connection={account,post:async()=>{
+  posts++;
+  const end=new Date().toISOString();
+  f.detail.start=end;f.detail.end=end;f.detail.output.checked_at=end;
+  for(const r of f.detail.output.restores)r.at=end;
+  status="running";
+  throw Error("creation acknowledgement lost");
+ },get:async path=>{
+  if(path.startsWith("/zones?"))return success([{id:zone,name:"opentamin.com",account:{id:account}}]);
+  if(path.endsWith("/workers/routes"))return success(drift==="route"?[]:
+    workers.flatMap(w=>w.routeEntries.map(x=>({script:w.name,pattern:x.pattern}))));
+  if(path.endsWith("/instances/"+id)){
+   if(!status||drift==="missing")return missing;
+   return success(status==="running"?{status}:f.detail);
+  }
+  if(path.endsWith("/workflows/"+workflow))return success(f.info);
+  const w=workers.find(w=>path.startsWith(root+"/workers/scripts/"+w.name+"/"));
+  assert.ok(w,"undeclared API read");
+  if(path.endsWith("/schedules"))return success({schedules:drift==="cron"?[]:w.crons.map(cron=>({cron}))});
+  if(path.endsWith("/deployments"))return success({deployments:[{id:"deployed",
+    annotations:{"workers/message":"release "+sha},versions:[{version_id:drift==="version"?oldVersion:newVersion,percentage:100}]}]});
+  const version=path.split("/").at(-1);
+  assert.ok([oldVersion,newVersion].includes(version));
+  const commit=version===newVersion?sha:drift==="old"?"c".repeat(40):old;
+  return success({id:version,resources:{bindings:[{name:"BUILD_COMMIT",type:"plain_text",text:commit}]},
+    annotations:{"workers/tag":commit.slice(0,12),"workers/message":"release "+commit+" handoff "+(drift==="message"?"827/4":handoff)}});
+ }};
+ const args={workers,databases,resources:{scratch:null,buckets:[],recovery:plan},prior,sha,handoff,
+  bundles:byName("bundle"),evidence:{},step(){},connection,signal:new AbortController().signal,
+  save(){saved.push(JSON.stringify(args.evidence));},
+  fetcher:async url=>url.endsWith("/api/health")?Response.json({monitor:{failed:["backup"]}},{status:503}):
+    Response.json({commit:sha,services:{messages:{commit:sha},delivery:{commit:sha},"kish-review":{commit:sha}}}),
+  sleep:async ms=>{if(status==="running"&&ms===5000)status="complete";},
+  wr:async args=>{
+   if(args[0]==="secret")return JSON.stringify(workers.find(w=>w.config===args.at(-1)).secrets.map(name=>({name})));
+   changes.push(args);
+   return "Worker Version ID: "+newVersion;
+  },
+  smoke:async(_,opts)=>{
+   smokes++;assert.deepEqual(opts.priorCommits,byName(old));
+   assert.equal(opts.activatedAt,Date.parse(f.detail.end));
+   return {identity:{}};
+  }};
+ assert.equal(await rollout(args),"released",args.evidence.failure);
+ assert.equal(posts,1);assert.equal(smokes,1);
+ // Only the durable JSON at the instant of the interruption is available to the next process.
+ const snapshots=saved.map(s=>JSON.parse(s));
+ const checkpoint=phase=>structuredClone(snapshots.find(x=>x.recovery?.phase===phase&&!x.outcome));
+ changes.length=0;smokes=0;
+ const retry=(evidence,options={})=>rollout({...args,prior:byName(activatedWorker),evidence,save(){},...options});
+ return {checkpoint,retry,changes,workers,drift:x=>{drift=x;},counts:()=>[posts,smokes]};
+}
+test("rollout resumes the exact persisted activation with no uploads, migrations, triggers or duplicate backup",async()=>{
+ for(const phase of ["requesting","waiting","verified"]){
+  const f=await interruptedRollout(),e=f.checkpoint(phase),start=e.recovery.activatedAt;
+  assert.equal(await f.retry(e),"released",e.failure);
+  assert.equal(e.recovery.activatedAt,start);assert.deepEqual(f.counts(),[1,1]);assert.deepEqual(f.changes,[]);
+  await assert.rejects(f.retry(e),/completed release/);assert.deepEqual(f.changes,[]);
+ }
+});
+test("reconciliation rejects changed or incomplete state before writes, including a different attempt of the same SHA",async()=>{
+ const f=await interruptedRollout();
+ for(const drift of ["version","cron","route","old","message"]){
+  f.drift(drift);
+  await assert.rejects(f.retry(f.checkpoint("waiting")),/cannot resume/);
+ }
+ f.drift("");
+ for(const alter of [e=>delete e.activation,e=>e.activation.at++,e=>e.activation.account="c".repeat(32),
+    e=>e.activation.handoff="827/8",e=>e.triggers.pop(),e=>e.activated.pop(),e=>e.outcome="rolled-back",
+    e=>e.rollbackStarted=true,e=>e.outcome="rollback-failed"]){
+  const e=f.checkpoint("waiting");alter(e);await assert.rejects(f.retry(e),/DENIED/);
+ }
+ assert.deepEqual(f.counts(),[1,0]);assert.deepEqual(f.changes,[]);
+});
+test("failed resumed smoke restores the original versions and never rolls back to the new inventory",async()=>{
+ const f=await interruptedRollout(),e=f.checkpoint("waiting");
+ assert.equal(await f.retry(e,{smoke:async()=>{throw Error("failed health");}}),"rolled-back");
+ assert.equal(f.changes.length,f.workers.length);
+ for(const args of f.changes)assert.deepEqual(args.slice(0,3),["versions","deploy",oldVersion+"@100%"]);
+ await assert.rejects(f.retry(e),/rollback/);assert.equal(f.changes.length,f.workers.length);
+});

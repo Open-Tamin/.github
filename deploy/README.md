@@ -163,3 +163,7 @@ The listing is `secretNames()` in `deploy/release-run.mjs`: `wrangler secret lis
 - The restore test's scratch D1 (`scratch_database`) is created once by the owner (`wrangler d1 create`), as a declared release action, and its id committed. The id must exist and carry the declared name; the placeholder id refuses. No migration is applied to it. Its tables are read first: with tables of its own and no marker it is refused without a write, and only an empty one is marked. Only the backup Worker (`worker` in `backup.config.json`) may bind it; a backup source or a live database refuses. What was created or marked is in the evidence before the next step.
 
 The nightly backup is the `opentamin-backup` Worker the platform declares; this repository renders no GitHub backup workflow.
+
+### Restart during recovery
+
+After the last trigger is applied the protected writer saves the original rollback inventory, candidate IDs, activation time, source, handoff, account and workflow with the release evidence. On restart, load that same persisted evidence into the runner. Recheck the active versions, source annotations and triggers before continuing the same recovery attempt. A resumed smoke failure restores the original inventory. Reconcile a partial activation, terminal outcome, rollback in progress or any drift before another write. Never substitute the current inventory for the pre-release rollback point.

@@ -126,3 +126,49 @@ export async function inspectRollback(connection,release){
  })));
  return {ok:release.workers.every(({name})=>workers[name].first_deployment===true||validDeployment(workers[name])),workers};
 }
+
+// Re-enter only the activation already proven by this attempt. The current
+// candidate inventory is never a replacement for its rollback inventory.
+export async function verifyActivation(connection,{workers,databases,sha,handoff,prior,prepared}){
+ const {account,get}=ownerCloudflareReader(connection,{workers,databases});
+ const base="/accounts/"+account,labels=releaseLabels(sha,handoff);
+ const requireMatch=(ok,what)=>{if(!ok)throw Error("T=0 DENIED: cannot resume "+what);};
+ const equal=(a,b)=>a.length===b.length&&a.slice().sort().every((x,i)=>x===b.slice().sort()[i]);
+ const zones=await get("/zones?name=opentamin.com&account.id="+account);
+ const zone=zones.find(z=>z.name==="opentamin.com"&&z.account?.id===account);
+ requireMatch(ID.test(zone?.id??""),"zone");
+ const rules=await get("/zones/"+zone.id+"/workers/routes");
+ for(const w of workers){
+  const endpoint=base+"/workers/scripts/"+encodeURIComponent(w.name);
+  const old=prior[w.name],version=prepared[w.name];
+  requireMatch(validDeployment({version,commit:sha})&&version!==old.version,"version "+w.name);
+  const routes=w.routeEntries;
+  requireMatch(Array.isArray(routes)&&(!w.routes||routes.length>0),"unreadable routes "+w.name);
+  const wanted=routes.filter(x=>!x.custom_domain);
+  requireMatch(wanted.every(x=>x.zone_name==="opentamin.com"&&typeof x.pattern==="string")&&
+    equal(wanted.map(x=>x.pattern),rules.filter(x=>x.script===w.name).map(x=>x.pattern)),"routes "+w.name);
+  for(const x of routes.filter(x=>x.custom_domain)){
+   requireMatch(x.pattern==="opentamin.com","domain");
+   const result=await connection.get(base+"/workers/domains?hostname=opentamin.com");
+   requireMatch(result?.success===true&&result.result?.length===1&&result.result[0].hostname===x.pattern&&
+    result.result[0].enabled===true&&result.result[0].service===w.name,"domain "+w.name);
+  }
+  if(w.crons){
+   const schedules=await connection.get(endpoint+"/schedules");
+   requireMatch(schedules?.success===true&&Array.isArray(schedules.result?.schedules)&&
+    equal(w.crons,schedules.result.schedules.map(r=>r.cron)),"schedules "+w.name);
+  }
+  if(!old.first_deployment){
+   requireMatch(validDeployment(old),"rollback identity "+w.name);
+   const prev=await get(endpoint+"/versions/"+old.version);
+   const commits=prev?.resources?.bindings?.filter(b=>b.name==="BUILD_COMMIT");
+   requireMatch(prev?.id===old.version&&commits?.length===1&&commits[0].type==="plain_text"&&
+    commits[0].text===old.commit,"rollback version "+w.name);
+  }
+  const v=await get(endpoint+"/versions/"+version);
+  requireMatch(v?.annotations?.["workers/message"]===labels.upload,"handoff "+w.name);
+ }
+ const observed=await inspectRollback(connection,{workers,databases});
+ requireMatch(observed.ok&&workers.every(w=>observed.workers[w.name].commit===sha&&
+   observed.workers[w.name].version===prepared[w.name]),"active deployment");
+}

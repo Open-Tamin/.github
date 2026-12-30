@@ -8,6 +8,7 @@ import {dirname,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {assertDeclared,priorDeployment,releaseLabels,rollbackLabel} from "./release-workers.mjs";
 import {inspectReleaseSource} from "./source-evidence.mjs";
+import {verifyActivation} from "./inventory.mjs";
 import {recoveryFor} from "./recovery.mjs";
 import {CONFIG,awaitReleaseIdentity} from "./opentamin.mjs";
 
@@ -86,9 +87,25 @@ export const checkSecrets=(workers,{prior,...io})=>requireSecrets(workers.filter
 
 /** Writes evidence.outcome on every path (released, failed-before-activation, rolled-back, rollback-failed, interrupted; evidence.interrupted marks a signal); after a failure evidence.left_deployed names what `wrangler deploy` ran for. */
 export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,smoke,evidence,step,save,signal,resources,connection,fetcher=fetch,sleep,allowCreate=[]}){
+  const saved=evidence.activation;
+  if(evidence.outcome||evidence.rollbackStarted)deny("reconcile completed release or rollback before retry");
+  if(!saved&&(evidence.recovery||evidence.prepared||evidence.activated||evidence.triggers||evidence.left_deployed?.length))
+    deny("incomplete rollout evidence, reconcile before retry");
+  if(saved){
+    if(saved.sha!==sha||saved.handoff!==handoff||saved.account!==connection?.account||!resources?.recovery||
+       saved.workflow!==resources.recovery.workflow||!Number.isSafeInteger(saved.at)||saved.at>Date.now()||
+       saved.at<=0||!saved.prior||!saved.versions)deny("different recovery checkpoint");
+    // A new inventory sees the candidate. Keep the rollback target from before the first write.
+    prior=structuredClone(saved.prior);
+    assertDeclared(workers,Object.keys(saved.versions));
+    const r=evidence.recovery;
+    if(r&&(r.id!=="release-"+sha+"-"+handoff.replace("/","-")||r.workflow!==saved.workflow||
+       r.activatedAt!==saved.at||!["requesting","waiting","verified"].includes(r.phase)))deny("recovery attempt mismatch");
+  }
   assertDeclared(workers,Object.keys(prior));
   const first=w=>prior[w.name].first_deployment===true;
   const versioned=workers.filter(w=>!first(w)),deployed=[],prepared={};
+  const created={};
   const activate=(w,id,why,options)=>wr(["versions","deploy",id+"@100%","-c",w.config,"--yes","--message",why],options);
   const labels=releaseLabels(sha,handoff);
   const upload=w=>[bundles[w.name],"--no-bundle","-c",w.config,"--var","BUILD_COMMIT:"+sha,"--tag",labels.tag,"--message",labels.upload];
@@ -106,7 +123,8 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     await proceed();
     deployed.push(w.name); evidence.left_deployed=[...deployed]; save();
     const out=await wr(["deploy",...upload(w)]);
-    step("first deployment "+w.name,{first_deployment:true,version:versionId(out)??null}); save();
+    created[w.name]=versionId(out)??null;
+    step("first deployment "+w.name,{first_deployment:true,version:created[w.name]}); save();
     await requireSecrets([w],{wr,evidence,save,signal}); // a Worker must exist to hold a secret: checked now, before it counts as released
   };
   // `wrangler versions upload` cannot create a Worker (nor apply Durable Object migrations), so a first deployment is never
@@ -115,53 +133,76 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
   const waits=w=>first(w)&&(w.databases.length>0||w.routes||w.crons?.length>0);
   const exists=new Set(versioned.map(w=>w.name)),changed=[];
   const bound=w=>w.services.every(n=>exists.has(n)||!workers.some(x=>x.name===n));
-  evidence.first_deployment=workers.filter(first).map(w=>w.name);
+  const triggers=versioned.filter(w=>w.routes||w.crons);
+  const reconcile=()=>verifyActivation(connection,{workers,databases,sha,handoff,prior,prepared:saved.versions});
+  const recoverAttempt=()=>recoveryFor({plan:resources.recovery,connection,sha,handoff,evidence,save,signal,sleep});
+  let activatedAt,recover=null;
+  if(saved){
+    const names=list=>list.map(w=>w.name);
+    if(JSON.stringify(evidence.activated)!==JSON.stringify(names(versioned))||
+       JSON.stringify(evidence.triggers??[])!==JSON.stringify(names(triggers))||
+       JSON.stringify(evidence.first_deployment)!==JSON.stringify(names(workers.filter(first)))||
+       versioned.some(w=>evidence.prepared?.[w.name]!==saved.versions[w.name]))deny("partial recovery checkpoint");
+    await proceed();
+    recover=recoverAttempt();
+    await reconcile();
+    await proceed();
+    activatedAt=saved.at;
+    deployed.push(...names(workers.filter(first)));
+    changed.push(...versioned);
+  }else evidence.first_deployment=workers.filter(first).map(w=>w.name);
   try{
-    if(workers.some(w=>w.workflows?.length)&&!resources.recovery)deny("missing backup recovery plan");
-    // Capture the incident before migration. An ordinary healthy release must
-    // not start another expensive backup. A pending recovery always resumes.
-    let recover=null;
-    if(resources.recovery){
-      const health=await fetcher(CONFIG.origin+"/api/health",{redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
-      const report=await health.json();
-      if(![200,503].includes(health.status)||!Array.isArray(report?.monitor?.failed))deny("missing monitor failure set");
-      if(evidence.recovery||report.monitor.failed.includes("backup"))
-        recover=recoveryFor({plan:resources.recovery,connection,sha,handoff,evidence,save,signal,sleep});
+    if(!saved){
+      if(workers.some(w=>w.workflows?.length)&&!resources.recovery)deny("missing backup recovery plan");
+      // Capture the incident before migration. An ordinary healthy release must
+      // not start another expensive backup. A pending recovery always resumes.
+      if(resources.recovery){
+        const health=await fetcher(CONFIG.origin+"/api/health",{redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
+        const report=await health.json();
+        if(![200,503].includes(health.status)||!Array.isArray(report?.monitor?.failed))deny("missing monitor failure set");
+        if(report.monitor.failed.includes("backup"))
+          recover=recoverAttempt();
+      }
+      await checkSecrets(workers,{prior,wr,evidence,save,signal});
+      await provision({resources,allowCreate,wr,evidence,save,signal}); // bucket, lock and scratch D1, read back, every release
+      // before anything is uploaded, deployed, migrated or activated
+      for(const w of workers){
+        if(!bound(w)||waits(w))continue;
+        if(first(w)){ await create(w); exists.add(w.name); }
+        else await prepare(w);
+      }
+      step("versions prepared (inactive)",prepared); save();
+      // Additive migrations; the backups taken before are the restore path.
+      for(const db of databases){
+        if(db.name===resources.scratch?.name)continue; // emptied by each restore test: it has no schema of its own
+        await proceed();
+        const out=await wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
+        step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
+      }
+      save();
+      for(const w of workers){
+        if(first(w)){ if(!deployed.includes(w.name))await create(w); continue; }
+        if(!prepared[w.name])await prepare(w);
+        await proceed();
+        changed.push(w); evidence.activated=changed.map(x=>x.name); save(); // attempted counts as changed
+        await activate(w,prepared[w.name],labels.activation);
+      }
+      activatedAt=Date.now(); // A monitor run during a mixed rollout never counts.
+      step("activated",{at:new Date(activatedAt).toISOString()});
+      // An uploaded version carries neither routes nor crons (only a first `wrangler deploy` applies them): the declared ones are applied
+      // here, after every activation, so a new route never reaches a version that does not know it. A rollback leaves them in place.
+      for(const w of triggers){
+        await proceed();
+        (evidence.triggers??=[]).push(w.name); save(); // attempted counts as changed
+        await wr(["triggers","deploy","-c",w.config]);
+      }
+      step("triggers applied",{workers:evidence.triggers??[]});
+      if(recover){
+        evidence.activation={sha,handoff,account:connection.account,at:activatedAt,workflow:resources.recovery.workflow,
+          prior:structuredClone(prior),versions:{...prepared,...created}};
+        save();
+      }
     }
-    await checkSecrets(workers,{prior,wr,evidence,save,signal});
-    await provision({resources,allowCreate,wr,evidence,save,signal}); // bucket, lock and scratch D1, read back, every release
-    // before anything is uploaded, deployed, migrated or activated
-    for(const w of workers){
-      if(!bound(w)||waits(w))continue;
-      if(first(w)){ await create(w); exists.add(w.name); }
-      else await prepare(w);
-    }
-    step("versions prepared (inactive)",prepared); save();
-    // Additive migrations; the backups taken before are the restore path.
-    for(const db of databases){
-      if(db.name===resources.scratch?.name)continue; // emptied by each restore test: it has no schema of its own
-      await proceed();
-      const out=await wr(["d1","migrations","apply",db.name,"--remote","-c",db.config]);
-      step("migrated "+db.name,{tail:out.trim().split("\n").slice(-4).join(" | ")});
-    }
-    save();
-    for(const w of workers){
-      if(first(w)){ if(!deployed.includes(w.name))await create(w); continue; }
-      if(!prepared[w.name])await prepare(w);
-      await proceed();
-      changed.push(w); evidence.activated=changed.map(x=>x.name); save(); // attempted counts as changed
-      await activate(w,prepared[w.name],labels.activation);
-    }
-    const activatedAt=Date.now(); // A monitor run during a mixed rollout never counts.
-    step("activated",{at:new Date(activatedAt).toISOString()});
-    // An uploaded version carries neither routes nor crons (only a first `wrangler deploy` applies them): the declared ones are applied
-    // here, after every activation, so a new route never reaches a version that does not know it. A rollback leaves them in place.
-    for(const w of versioned.filter(x=>x.routes||x.crons)){
-      await proceed();
-      (evidence.triggers??=[]).push(w.name); save(); // attempted counts as changed
-      await wr(["triggers","deploy","-c",w.config]);
-    }
-    step("triggers applied",{workers:evidence.triggers??[]});
     await proceed();
     const interrupted=new Promise((_,reject)=>signal?.addEventListener("abort",()=>reject(Error("interrupted by "+signal.reason)),{once:true}));
     const priorCommits=Object.fromEntries(workers.map(w=>[w.name,prior[w.name].commit]));
@@ -169,19 +210,24 @@ export async function rollout({workers,databases,prior,bundles,sha,handoff,wr,sm
     if(recover){
       await Promise.race([awaitReleaseIdentity(sha,priorCommits,fetcher,{workers,sleep}),interrupted]);
       await proceed();
+      if(saved)await reconcile();
       after=await recover(activatedAt);
       step("verified backup and restore outcomes",{instance:evidence.recovery.id,finished:evidence.recovery.finished});
       await proceed();
     }
     const result=await Promise.race([smoke(sha,{workers,activatedAt:after,priorCommits}),interrupted]);
+    if(saved)await reconcile();
     evidence.smoke=result; evidence.outcome="released"; delete evidence.left_deployed;
     step("converged and smoke passed",{identity:result.identity,observations:result.convergence?.observations,monitorRun:result.health?.monitorRun});
   }catch(e){
     await yieldToSignals(); // the signal that ended a wrangler child may still be pending
+    // Before restoring an interrupted release, make sure it still owns every activation.
+    if(saved)await reconcile();
     evidence.failure=String(e.message||e);
     evidence.left_deployed=deployed;
     evidence.outcome="failed-before-activation";
     if(changed.length){
+      if(evidence.activation){evidence.rollbackStarted=true;save();}
       const unrestored=[];
       for(const w of changed){
         try{ await activate(w,prior[w.name].version,rollbackLabel(sha,prior[w.name].version),{rollback:true}); }
