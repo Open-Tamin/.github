@@ -61,6 +61,19 @@ test("another run, ambiguous inventory or wrong Worker never starts a second bac
  const refused=fixture();refused.sequence=[{success:false,errors:[{code:10000}]}];await assert.rejects(refused.run,/refused/);
  assert.equal(refused.sent.length+wrong.sent.length,0);
 });
+test("Cloudflare's instance counters lag behind a finished run: they are read until they settle, never past the bound",async()=>{
+ const late=(f,reads,from)=>{let seen=0;const get=f.args.connection.get;f.args.connection={...f.args.connection,get:async p=>{
+  const r=await get(p);if(!p.endsWith("/"+workflow)||++seen<from||seen>=from+reads)return r;
+  return success({...f.info,instances:{...counts,running:1}});}};};
+ // the release of bf965f4 (2026-12-30): complete at 04:51:38, still counted as running at the one read after it
+ const after=fixture();late(after,3,2);
+ assert.equal(await after.run(),when+2500);assert.equal(after.evidence.recovery.phase,"verified");assert.equal(after.sent.length,1);
+ // the sealed backup made just before the migrations may still be counted when recovery starts
+ const before=fixture();late(before,3,1);
+ assert.equal(await before.run(),when+2500);assert.equal(before.sent.length,1);
+ const stuck=fixture();late(stuck,1000,2);
+ await assert.rejects(stuck.run,/active or unknown/);assert.notEqual(stuck.evidence.recovery.phase,"verified");
+});
 test("an older run, unsound source evidence, a failure without explanation and an incomplete run cannot pass",async()=>{
  for(const change of [r=>r.status="errored",r=>r.success=false,r=>r.start=at(-1),r=>r.output.commit="c".repeat(40),
   r=>r.output.checked_at=at(-2000),r=>r.output.restores.pop(),r=>r.output.restores[1].source="a-r2",
