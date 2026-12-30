@@ -49,10 +49,16 @@ export function recoveryFor({plan,connection,sha,handoff,evidence,save,signal,cl
     res.errors[0].message==="workflows.api.error.instance.not_found")return null;
   deny("read refused");
  };
+ // Cloudflare's instance counters trail a finished run by some seconds (release bf965f4, 2026-12-30: complete, still counted as running),
+ // so they are read until they settle, 24 reads 5 seconds apart. A run that stays counted, or a counter that is missing, still refuses.
  const idle=async()=>{
-  const w=await read(root);
-  if(w.name!==plan.workflow||w.class_name!==plan.entry||w.script_name!==plan.worker)deny("wrong Workflow owner");
-  if(busy.some(k=>w.instances?.[k]!==0))deny("active or unknown backup");
+  for(let left=24;;left--){
+   const w=await read(root);
+   if(w.name!==plan.workflow||w.class_name!==plan.entry||w.script_name!==plan.worker)deny("wrong Workflow owner");
+   if(!busy.some(k=>w.instances?.[k]!==0))return;
+   if(left<=1||busy.some(k=>!Number.isSafeInteger(w.instances?.[k])))deny("active or unknown backup");
+   await sleep(5000);
+  }
  };
  return async activatedAt=>{
   if(!Number.isFinite(activatedAt)||activatedAt>clock())deny("activation timestamp");
