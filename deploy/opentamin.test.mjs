@@ -258,7 +258,7 @@ test("inventory recognises the runner's exact version and activation messages, r
 
 test("a complete release serves today's role guide, interactive landing and a private admin sign-in",async()=>{
  const replace=(path,reply)=>smoke(sha,async url=>new URL(url).pathname===path?reply():mocked(url),{workers,activatedAt:0});
- for(const id of ["journey-goal","finance-studio","studio-figures","sector-packs","data-packs","widgets","desks"])
+ for(const id of ["lc-title","lc-lines","lc-notices","finance-studio","studio-figures","sector-packs","data-packs","widgets","desks"])
   await assert.rejects(()=>replace("/",async()=>new Response((await mocked(CONFIG.origin+"/").text()).replace('id="'+id+'"',""),{headers:{"content-type":"text/html"}})),new RegExp("id:"+id));
  await assert.rejects(()=>replace("/admin/",()=>new Response("internal page")),/admin-unauth/);
  await assert.rejects(()=>replace("/admin/",()=>new Response("denied",{status:401,headers:{"content-type":"text/html"}})),/missing declared/);
