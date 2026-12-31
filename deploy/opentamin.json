@@ -15,7 +15,9 @@
       "status": 200,
       "contentType": "text/html",
       "requiredIds": [
-        "journey-goal",
+        "lc-title",
+        "lc-lines",
+        "lc-notices",
         "finance-studio",
         "studio-figures",
         "sector-packs",
