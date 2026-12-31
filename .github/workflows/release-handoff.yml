@@ -16,6 +16,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read   # the kit step below reads the pull request that made this commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,10 +43,14 @@ jobs:
           cache: npm
       - name: Resolve dependencies without production capabilities
         if: inputs.artifact_kind == 'release-build'
-        run: |
-          set -euo pipefail
-          npm ci
-          node scripts/kit.mjs
+        run: npm ci
+      # A release is built with the kit of its commit, the one its tests ran on, never a newer one: the step works that out from the commit's
+      # runs and pull request, with this job's read-only token. npm ci above runs without it.
+      - name: The kit of this commit
+        if: inputs.artifact_kind == 'release-build'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/kit.mjs
       - name: Seal the canonical site build before all tests
         if: inputs.artifact_kind == 'release-build'
         id: seal
