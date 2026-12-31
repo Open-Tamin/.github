@@ -16,4 +16,6 @@ test("no dependency's install script sees that token",()=>{
  const installs=steps.filter(step=>/^\s*(run: )?npm ci$/m.test(step));
  assert.equal(installs.length,1);
  for(const step of installs)assert.doesNotMatch(step,/token/i);
+ // nor through the environment of the job or of the whole workflow
+ assert.doesNotMatch(text.slice(0,text.indexOf("\n    steps:")),/^ *env:|github\.token|secrets\./mi);
 });
