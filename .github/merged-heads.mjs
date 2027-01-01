@@ -13,6 +13,14 @@ function complete(page){
 function inUse(pulls,repo,name){
  return pulls.some(p=>p.base?.ref===name||p.head?.repo?.full_name?.toLowerCase()===repo.toLowerCase()&&p.head?.ref===name);
 }
+// The archive that contains this commit. GitHub answers 404 for two histories with nothing in common: that archive does not hold it.
+async function holder(client,archives,sha){
+ for(const a of archives){
+  const since=await client.containedSince(a.name,sha).catch(e=>{if(/answered 404$/.test(e?.message))return null;throw e;});
+  if(since)return a;
+ }
+ return null;
+}
 export async function sweep({repo,ref,event,client,apply=false,pause=delay,now=Date.now()}){
  if(!["Open-Tamin/.github","Open-Tamin/platform"].includes(repo)||ref!=="refs/heads/main"||
     !["push","schedule","workflow_dispatch"].includes(event)||await client.defaultBranch()!=="main")throw Error("Expected the reviewed owner main");
@@ -35,21 +43,24 @@ export async function sweep({repo,ref,event,client,apply=false,pause=delay,now=D
  };
  const verdict=await pruneBranches(onlyMerged,{repo,apply,max:DEFAULT_MAX,now});
  const gone=new Set(verdict.deleted.map(d=>d.branch)),archives=branches.filter(b=>b.name.startsWith("archive/"));
+ const why=new Map();
  // the rest: a branch whose commit an archive contains has nothing of its own left to lose
- for(const b of branches)if(b.protected===false&&b.name!=="main"&&!b.name.startsWith("archive/")&&!b.name.startsWith("resilience-records/")&&!allowed.has(b.name)&&!inUse(openPulls,repo,b.name)){
-  if(!apply||verdict.deleted.length>=DEFAULT_MAX)break;
-  let held=null;
-  for(const a of archives)if(await client.containedSince(a.name,b.commit.sha)){held=a.name;break;}
-  if(!held)continue;
-  await pause(1050);
-  if(inUse(complete(await client.openPulls()),repo,b.name)||(await client.tip(b.name)).sha!==b.commit.sha)continue;
-  const done=await client.deleteBranch(b.name);
-  if(done.status==="failed"){verdict.failed.push({branch:b.name,http:done.http});continue;}
-  verdict.deleted.push({branch:b.name,sha:b.commit.sha,held_by:held,result:done.status});gone.add(b.name);
+ for(const b of apply?branches:[])if(b.protected===false&&b.name!=="main"&&!b.name.startsWith("archive/")&&!b.name.startsWith("resilience-records/")&&!allowed.has(b.name)&&!inUse(openPulls,repo,b.name)){
+  // a request that fails is told for its branch; what was already deleted stays in the verdict
+  try{
+   const held=await holder(client,archives,b.commit.sha);
+   if(!held)continue;
+   if(verdict.deleted.length>=DEFAULT_MAX){why.set(b.name,"over_limit");continue;}
+   await pause(1050);
+   if(inUse(complete(await client.openPulls()),repo,b.name)||(await client.tip(b.name)).sha!==b.commit.sha||(await client.tip(held.name)).sha!==held.commit.sha){why.set(b.name,"moved_or_in_use");continue;}
+   const done=await client.deleteBranch(b.name);
+   if(done.status==="failed"){verdict.failed.push({branch:b.name,http:done.http});continue;}
+   verdict.deleted.push({branch:b.name,sha:b.commit.sha,held_by:held.name,result:done.status});gone.add(b.name);
+  }catch(e){verdict.failed.push({branch:b.name,http:0,error:String(e?.message??e)});}
  }
  const reasons=new Map(plan.kept.map(k=>[k.branch,k.reason]));
  for(const b of branches)if(!allowed.has(b.name)&&!gone.has(b.name))verdict.kept.push({
-  branch:b.name,reason:reasons.get(b.name)??(b.name==="main"?"default_branch":b.protected!==false?"protected":"kept_by_pattern")
+  branch:b.name,reason:why.get(b.name)??reasons.get(b.name)??(b.name==="main"?"default_branch":b.protected!==false?"protected":"kept_by_pattern")
  });
  return verdict;
 }

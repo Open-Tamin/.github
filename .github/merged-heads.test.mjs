@@ -67,6 +67,29 @@ test("a branch an archive already contains goes, whatever its name, unless it is
  assert.ok(!(await run({},c=>{holds(["fix/nopr"])(c);c.tip=async()=>({sha:changed})})).deleted.includes("fix/nopr"));
  assert.ok(!(await run({},c=>{holds(["fix/nopr"])(c);const old=c.openPulls;let n=0;c.openPulls=async()=>++n===1?old():rows([pull("fix/nopr")])})).deleted.includes("fix/nopr"));
 });
+test("a request that fails, a moved archive and the limit are told, and nothing already deleted is forgotten",async()=>{
+ const names=n=>Array.from({length:n},(_,i)=>`old/${i}`),sha=i=>(i+1).toString(16).padStart(40,"0");
+ const world=(n,change=()=>{})=>c=>{
+  const list=[branch("main"),{...branch("archive/data"),commit:{sha:"c".repeat(40)}},...names(n).map((name,i)=>({...branch(name),commit:{sha:sha(i)}}))];
+  c.branches=async()=>rows(list);c.closedPulls=c.openPulls=async()=>rows([]);c.containedSince=async()=>"2026-12-01T00:00:00Z";
+  c.tip=async name=>({sha:list.find(b=>b.name===name).commit.sha});change(c);
+ };
+ // no common history with the archive: not held by it, and not an error
+ const apart=await run({},world(2,c=>c.containedSince=async(_,s)=>{if(s===sha(0))throw Error("GET compare answered 404");return "2026-12-01T00:00:00Z"}));
+ assert.deepEqual([apart.deleted,apart.result.failed],[["old/1"],[]]);
+ // any other failed request: told as failed, the rest still runs and stays recorded
+ for(const key of ["containedSince","tip","deleteBranch"]){
+  const {result}=await run({},world(3,c=>{const old=c[key];c[key]=async(...x)=>{if(x.includes("old/1")||x.includes(sha(1)))throw Error("GET answered 502");return old(...x)}}));
+  assert.deepEqual([result.deleted.map(d=>d.branch),result.failed.map(f=>f.branch)],[["old/0","old/2"],["old/1"]],key);
+ }
+ // the archive moved after it was compared: what it holds now is unknown
+ assert.deepEqual((await run({},world(1,c=>{const old=c.tip;c.tip=async n=>n==="archive/data"?{sha:changed}:old(n)}))).deleted,[]);
+ const many=(await run({},world(52))).result;
+ assert.equal(many.deleted.length,50);
+ assert.deepEqual(many.kept.filter(k=>k.reason==="over_limit").map(k=>k.branch),["old/50","old/51"]);
+ const moved=(await run({},world(1,c=>{const old=c.tip;c.tip=async n=>n==="old/0"?{sha:null}:old(n)}))).result;
+ assert.equal(moved.kept.find(k=>k.branch==="old/0").reason,"moved_or_in_use");
+});
 test("incomplete reads and concurrent reuse cannot authorise removal",async()=>{
  for(const key of ["branches","closedPulls","openPulls"])await assert.rejects(run({},c=>c[key]=async()=>({rows:[],truncated:true})));
  for(const change of [
