@@ -1,4 +1,4 @@
-name: OpenTamin merged branches
+name: OpenTamin finished branches
 on:
   workflow_call:
   workflow_dispatch:
@@ -34,7 +34,7 @@ jobs:
           node-version: 22.22.2
       - run: bash .github/branch-kit.sh
       - run: node --test .github/merged-heads.test.mjs
-      - name: Retire unchanged merged heads with the Kit planner
+      - name: Retire finished branches with the Kit planner
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/merged-heads.mjs
